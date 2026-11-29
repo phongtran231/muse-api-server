@@ -1562,3 +1562,87 @@ test('admin actions find the node of each account group', () => {
   assert.deepEqual(read({ ACCOUNT_GROUPS: ',n2', ACCOUNT_GROUP_URLS: '=http://a:1/,n2=http://b:2' }), { '': 'http://a:1', n2: 'http://b:2' });
   assert.deepEqual(read({}), {});
 });
+
+test('a proxy that closes the CONNECT on 3 health checks in a row is turned off', async () => {
+  let mode = 'ok';
+  const { createProxyPool } = isolated('src/services/proxyPool.js', {
+    '../models': { Setting: { findOne: () => ({ lean: async () => null }), findOneAndUpdate: async () => ({}) } },
+    axios: { get: async () => {
+      if (mode === 'closed') throw new Error('Proxy connection ended before receiving CONNECT response');
+      if (mode === 'timeout') throw Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' });
+      return { status: 200 };
+    } },
+    'https-proxy-agent': { HttpsProxyAgent: class {} }
+  }, '', { AbortSignal });
+  const pool = createProxyPool({ settingKey: 't', description: 't', name: 'test' });
+  const [a] = await pool.save('10.0.0.1:8080:u:p');
+  mode = 'closed';
+  await pool.checkAll();
+  await pool.checkAll();
+  assert.equal(pool.pick(), a); // twice may be a full proxy
+  mode = 'ok';
+  await pool.checkAll(); // a passing check resets the count
+  mode = 'closed';
+  await pool.checkAll();
+  await pool.checkAll();
+  assert.equal(pool.pick(), a);
+  await pool.checkAll();
+  assert.equal(pool.pick(), null); // third in a row: dead
+  pool.stop();
+
+  const p2 = createProxyPool({ settingKey: 't2', description: 't', name: 'test' });
+  const [b] = await p2.save('10.0.0.2:8080:u:p');
+  mode = 'timeout'; // timeouts come from a loaded server too: never turn off
+  for (let i = 0; i < 5; i++) await p2.checkAll();
+  assert.equal(p2.pick(), b);
+  p2.stop();
+});
+
+test('a proxy dead on every check for 30 minutes is removed from the list; network trouble never removes', async () => {
+  let offset = 0;
+  class FakeDate extends Date { static now() { return Date.now() + offset; } }
+  const mode = {};
+  const pulled = [];
+  const mk = (key) => isolated('src/services/proxyPool.js', {
+    '../models': { Setting: {
+      findOne: () => ({ lean: async () => null }), findOneAndUpdate: async () => ({}),
+      updateOne: async (q, u) => { if (u.$pull) pulled.push(...u.$pull['value.proxies'].$in); return {}; }
+    } },
+    axios: { get: async (url, opts) => {
+      const m = mode[opts.httpsAgent.host];
+      if (m === '407') return { status: 407 };
+      if (m === 'closed') throw new Error('Proxy connection ended before receiving CONNECT response');
+      if (m === 'timeout') throw Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' });
+      return { status: 200 };
+    } },
+    'https-proxy-agent': { HttpsProxyAgent: class { constructor(p) { this.host = new URL(p).hostname; } } }
+  }, '', { AbortSignal, Date: FakeDate }).createProxyPool({ settingKey: key, description: key, name: 'test' });
+  const run = async (pool, minutes) => {
+    for (let i = 0; i <= minutes; i++) { await pool.checkAll(); await pool.purgeDead(); offset += 60000; }
+  };
+
+  const pool = mk('a');
+  await pool.save('10.0.0.1:80:u:p\n10.0.0.2:80:u:p\n10.0.0.3:80:u:p\n10.0.0.4:80:u:p');
+  Object.assign(mode, { '10.0.0.1': '407', '10.0.0.2': 'closed', '10.0.0.3': 'timeout' });
+  await run(pool, 25);
+  assert.equal(pool.list().length, 4); // not 30 minutes yet
+  await run(pool, 8);
+  assert.equal(pool.list().map((p) => new URL(p).hostname).sort().join(), '10.0.0.3,10.0.0.4');
+  pool.stop();
+
+  // Every proxy fails (e.g. this server lost its network): closed tunnels remove nothing.
+  offset = 0;
+  const p2 = mk('b');
+  await p2.save('10.0.0.5:80:u:p\n10.0.0.6:80:u:p');
+  Object.assign(mode, { '10.0.0.5': 'closed', '10.0.0.6': 'closed' });
+  await run(p2, 40);
+  assert.equal(p2.list().length, 2);
+  // A passing check restarts the clock.
+  mode['10.0.0.5'] = 'ok';
+  offset += 6 * 60000;
+  await run(p2, 1);
+  mode['10.0.0.5'] = '407';
+  await run(p2, 20);
+  assert.ok(p2.list().some((p) => p.includes('10.0.0.5')));
+  p2.stop();
+});

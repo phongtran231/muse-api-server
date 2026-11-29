@@ -11,7 +11,9 @@
  * Every entry is health-checked once a minute (a request to muse.ai through
  * it). A check that finds the proxy dead (407, refused, unknown / unreachable
  * host) takes the entry out of the random pick for 5 minutes;
- * a busy proxy (closes new tunnels while full) stays in;
+ * a busy proxy (closes new tunnels while full) stays in, unless it closes the
+ * tunnel on 3 checks in a row (expired proxies often do that instead of a 407);
+ * an entry dead for 30 minutes (407 / closed tunnel on every check) is removed;
  * afterwards it is checked again and only returns to the pick when that check
  * succeeds, so expiring short-term proxies hand over to the remaining ones
  * automatically. With no healthy entry the pick is null, i.e. a direct
@@ -37,6 +39,8 @@ const CHECK_TIMEOUT_MS = 15000;
 const DISABLE_MS = 5 * 60 * 1000;
 const FAILURES_TO_DISABLE = 3;
 const FAILURE_WINDOW_MS = 10 * 60 * 1000;
+const CHECKS_TO_DISABLE = 3; // health checks in a row that had the tunnel closed
+const REMOVE_DEAD_AFTER_MS = 30 * 60 * 1000; // dead that long (every check failed): removed from the list
 
 /**
  * True when an error means the PROXY itself could not be used (refused, timed out,
@@ -175,9 +179,44 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
       // every job to a direct connection. Only a dead or silent proxy is turned off.
       // A timeout is not proof either: when the server itself is loaded every probe
       // times out at once while the proxies are fine. Only hard errors turn it off.
-      if (isProxyDead(err)) disable(proxy, error, { immediate: true });
-      else health.set(proxy, { ...prev, checked_at: new Date().toISOString(), error });
+      // A proxy that closes the tunnel on CHECKS_TO_DISABLE checks in a row is not
+      // busy but dead (expired short-term proxies often drop CONNECT instead of a 407).
+      const closed = !isProxyDead(err) && err.code !== 'ERR_CANCELED' && isProxyFailure(err);
+      const closedChecks = closed ? (prev.closed_checks || 0) + 1 : 0;
+      // 407 or a closed tunnel proves the proxy itself answered; only those start the
+      // removal clock (timeouts and network errors keep it where it was).
+      const rejected = /\b407\b/.test(error);
+      const deadSince = rejected || closed ? prev.dead_since || Date.now() : prev.dead_since || null;
+      health.set(proxy, { ...prev, checked_at: new Date().toISOString(), error, closed_checks: closedChecks, dead_since: deadSince, dead_reason: rejected ? '407' : closed ? 'closed' : prev.dead_reason || null });
+      if (isProxyDead(err) || closedChecks >= CHECKS_TO_DISABLE) disable(proxy, error, { immediate: true });
     }
+  }
+
+  /**
+   * Removes entries that failed every check for REMOVE_DEAD_AFTER_MS (407, or the
+   * tunnel closed while another proxy of the pool passed its check, so this
+   * server's own network is fine). Atomic; the other nodes drop them on refresh.
+   */
+  async function purgeDead(now = Date.now()) {
+    const someAlive = proxies.some((p) => health.get(p)?.alive !== false && health.get(p)?.checked_at && !health.get(p)?.dead_since);
+    const dead = proxies.filter((p) => {
+      const h = health.get(p);
+      if (!h?.dead_since || now - h.dead_since < REMOVE_DEAD_AFTER_MS) return false;
+      return h.dead_reason === '407' || (h.dead_reason === 'closed' && someAlive);
+    });
+    if (!dead.length) return 0;
+    await Setting.updateOne(
+      { key: settingKey },
+      { $pull: { 'value.proxies': { $in: dead }, 'value.meta': { proxy: { $in: dead } } } }
+    );
+    for (const p of dead) {
+      meta.delete(p);
+      health.delete(p);
+    }
+    const next = proxies.filter((p) => !dead.includes(p));
+    log.warn({ pool: name, removed: dead.map(label), left: next.length }, `${name}: proxies dead for ${REMOVE_DEAD_AFTER_MS / 60000} minutes removed`);
+    apply(next);
+    return dead.length;
   }
 
   let checking = null;
@@ -304,7 +343,7 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
       timer = setInterval(() => {
         refresh()
           .then(() => purgeExpired())
-          .then((removed) => (removed ? null : checkAll()))
+          .then((removed) => (removed ? null : checkAll().then(() => purgeDead())))
           .catch((err) => log.warn({ pool: name, err: err.message }, 'Proxy pool refresh failed'));
       }, CHECK_INTERVAL_MS);
       timer.unref?.();
@@ -348,7 +387,7 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
     });
   }
 
-  return { load, save, add, refresh, purgeExpired, list, status, pick, hasUsable, parse, checkAll, stop, reportFailure };
+  return { load, save, add, refresh, purgeExpired, purgeDead, list, status, pick, hasUsable, parse, checkAll, stop, reportFailure };
 }
 
 const wakePool = createProxyPool({
