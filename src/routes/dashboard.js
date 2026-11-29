@@ -7,6 +7,7 @@
  */
 
 const express = require('express');
+const axios = require('axios');
 const path = require('node:path');
 const config = require('../config');
 const { Account, ApiKey, Job, File, Setting, JOB_STATUSES, JOB_TYPES, TERMINAL_STATUSES } = require('../models');
@@ -600,8 +601,41 @@ router.delete('/api/accounts/:id', async (req, res, next) => {
   }
 });
 
+/**
+ * The dashboard is served by one node, but each node holds only the accounts of
+ * its ACCOUNT_GROUP. Actions that need the live connection (test, refresh,
+ * session cleanup, quota) are forwarded to the node that owns the account, so
+ * no second connection to the same VM is opened.
+ */
+const FORWARD_HEADER = 'x-muse-forwarded-by';
+function forwardToOwner(getAccountId) {
+  return async (req, res, next) => {
+    try {
+      const accountId = getAccountId(req);
+      if (!accountId || req.get(FORWARD_HEADER) || pool.entries.has(String(accountId))) return next();
+      const doc = await Account.findById(accountId).select('group').lean();
+      const group = doc?.group || '';
+      const target = doc && group !== config.pool.group ? config.pool.groupUrls[group] : null;
+      if (!target) return next();
+      const upstream = await axios({
+        method: req.method,
+        url: `${target}${req.originalUrl}`,
+        data: req.body,
+        headers: { 'x-admin-key': config.security.adminApiKey, 'content-type': 'application/json', [FORWARD_HEADER]: config.server.nodeId || 'node' },
+        timeout: 180000,
+        validateStatus: () => true
+      });
+      res.status(upstream.status).json(upstream.data);
+    } catch (err) {
+      log.warn({ err: err.message, accountId: getAccountId(req) }, 'Forwarding admin action to the owning node failed');
+      next(new ApiError(ErrorCodes.ACCOUNT_NOT_LOADED, { message: `The node that holds this account did not answer (${sanitize(err.code || err.message)}).` }));
+    }
+  };
+}
+const byParamId = (req) => req.params.id;
+
 // Test connection
-router.post('/api/accounts/:id/test', async (req, res, next) => {
+router.post('/api/accounts/:id/test', forwardToOwner(byParamId), async (req, res, next) => {
   try {
     const test = await pool.test(req.params.id);
     res.json({ object: 'account_test', account_id: req.params.id, ...test });
@@ -611,7 +645,7 @@ router.post('/api/accounts/:id/test', async (req, res, next) => {
 });
 
 // Refresh WSS URL from Cookie
-router.post('/api/accounts/:id/refresh', async (req, res, next) => {
+router.post('/api/accounts/:id/refresh', forwardToOwner(byParamId), async (req, res, next) => {
   try {
     const result = await pool.refreshCredential(req.params.id);
     const fresh = await Account.findById(req.params.id).select('+credential +proxy').lean();
@@ -623,7 +657,7 @@ router.post('/api/accounts/:id/refresh', async (req, res, next) => {
 
 // Credit / quota of the accounts. Body: { account_id?: string, wake?: boolean }.
 // Without account_id every connected account is refreshed (wake: true also wakes the others).
-router.post('/api/account-quotas/refresh', async (req, res, next) => {
+router.post('/api/account-quotas/refresh', forwardToOwner((req) => req.body?.account_id), async (req, res, next) => {
   try {
     const { account_id: accountId, wake } = req.body || {};
     if (accountId) {
@@ -702,7 +736,7 @@ router.post('/api/settings/concurrency', async (req, res, next) => {
 });
 
 // Cleanup sessions
-router.post('/api/accounts/:id/sessions/cleanup', async (req, res, next) => {
+router.post('/api/accounts/:id/sessions/cleanup', forwardToOwner(byParamId), async (req, res, next) => {
   try {
     const force = Boolean(req.body?.force);
     const result = await pool.cleanupSessions(req.params.id, { force });

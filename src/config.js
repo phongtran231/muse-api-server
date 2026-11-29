@@ -208,6 +208,24 @@ const config = Object.freeze({
       if (raw === undefined || raw.trim() === '') return null;
       return Object.freeze([...new Set(raw.split(',').map((g) => g.trim()))]);
     })(),
+    // Internal URL of the node serving each group, for admin actions on accounts
+    // another node holds ("group=url,..." e.g. "=http://api:8080,n2=http://api2:8080").
+    // Unset: ACCOUNT_GROUPS order maps to compose services api, api2, api3, ...
+    groupUrls: (() => {
+      const raw = process.env.ACCOUNT_GROUP_URLS;
+      const urls = {};
+      if (raw && raw.trim()) {
+        for (const part of raw.split(',')) {
+          const i = part.indexOf('=');
+          if (i >= 0 && part.slice(i + 1).trim()) urls[part.slice(0, i).trim()] = part.slice(i + 1).trim().replace(/\/+$/, '');
+        }
+      } else if (process.env.ACCOUNT_GROUPS && process.env.ACCOUNT_GROUPS.trim()) {
+        [...new Set(process.env.ACCOUNT_GROUPS.split(',').map((g) => g.trim()))].forEach((g, idx) => {
+          urls[g] = `http://api${idx === 0 ? '' : idx + 1}:${port}`;
+        });
+      }
+      return Object.freeze(urls);
+    })(),
     defaultConcurrency: Object.freeze({
       chat: int('ACCOUNT_CHAT_CONCURRENCY', 4, { min: 1, max: 2000 }),
       image: int('ACCOUNT_IMAGE_CONCURRENCY', 2, { min: 1, max: 2000 }),

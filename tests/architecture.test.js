@@ -1552,3 +1552,13 @@ test('disk guard removes the oldest media files only while the disk is below the
   // enough free space: nothing removed
   assert.equal(await m.enforceDiskGuard({ getFree: async () => 50 * GB }), 0);
 });
+
+test('admin actions find the node of each account group', () => {
+  const { execFileSync } = require('node:child_process');
+  const read = (env) => JSON.parse(execFileSync(process.execPath, ['-e', "process.stdout.write(JSON.stringify(require('./src/config').pool.groupUrls))"], {
+    cwd: root, env: { PATH: process.env.PATH, NODE_ENV: 'test', ADMIN_API_KEY: 'k'.repeat(40), SIGNING_SECRET: 's'.repeat(40), PORT: '8080', ACCOUNT_GROUPS: '', ACCOUNT_GROUP_URLS: '', ...env }
+  }).toString().trim().split('\n').pop());
+  assert.deepEqual(read({ ACCOUNT_GROUPS: ',n2,n3' }), { '': 'http://api:8080', n2: 'http://api2:8080', n3: 'http://api3:8080' });
+  assert.deepEqual(read({ ACCOUNT_GROUPS: ',n2', ACCOUNT_GROUP_URLS: '=http://a:1/,n2=http://b:2' }), { '': 'http://a:1', n2: 'http://b:2' });
+  assert.deepEqual(read({}), {});
+});
