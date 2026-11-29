@@ -1022,7 +1022,7 @@ test('bulk import parses cookies, spreads proxies by load and continues name num
   assert.equal(imp.maxNameNumber('a.c', ['abc5', 'a.c2']), 2);
 });
 
-test('bulk import reads "email|code|password|cookie|" lines without keeping the password', () => {
+test('bulk import reads "email|code|password|cookie|" lines; the password is kept apart from the cookie', () => {
   const { parseCookieLines, resolveReferralChain, parseRedeemResponse } = require('../src/services/accountImport');
   const line = 'user1@example.com|ABC123|p@ss|word!#|wd=1366x900; datr=x; hatch_sess=12345678-aaaa.v1%3Axyz.sig|';
   const emptyCodeLine = 'user3@example.com||pass3|hatch_sess=22222222-bbbb.v1%3Axyz.sig';
@@ -1036,6 +1036,9 @@ test('bulk import reads "email|code|password|cookie|" lines without keeping the 
   assert.equal(cookies[2].ownCode, 'LAST99');
   assert.equal(cookies[0].cookie, 'wd=1366x900; datr=x; hatch_sess=12345678-aaaa.v1%3Axyz.sig');
   assert.ok(!cookies[0].cookie.includes('p@ss') && !cookies[0].cookie.includes('ABC123'));
+  assert.equal(cookies[0].password, 'p@ss|word!#');
+  assert.equal(cookies[1].password, 'pass3');
+  assert.equal(cookies[2].password, 'pass4');
 
   assert.deepEqual(resolveReferralChain(cookies, { redeem: true }), {
     initialCode: 'LAST99',
@@ -1645,4 +1648,51 @@ test('a proxy dead on every check for 30 minutes is removed from the list; netwo
   await run(p2, 20);
   assert.ok(p2.list().some((p) => p.includes('10.0.0.5')));
   p2.stop();
+});
+
+test('report mode: dead-cookie accounts go to the relogin tool as "email|password", then are deleted', async () => {
+  const mk = (id, extra) => ({ _id: id, name: id, status: 'expired', last_error: { code: 'upstream_auth_failed' }, credential: `hatch_sess=${id}`, ...extra });
+  const accounts = new Map([
+    ['a', mk('a', { metadata: { email: 'a@m.test' }, login_password: 'p%!A$1' })],
+    ['b', mk('b', { name: 'b@m.test' })], // old account: no password stored
+    ['c', mk('c')], // no email: cannot be relogged
+    ['d', mk('d', { metadata: { email: 'd@m.test' } })] // cookie still alive
+  ]);
+  const removed = [];
+  const matches = (d, f) => d.status === f.status && d.last_error?.code === f['last_error.code'] && (!f._id || d._id === f._id);
+  const mod = isolated('src/services/accountCleanup.js', {
+    '../config': { ...config, server: { nodeId: 'n1', publicBaseUrl: 'https://gw.example' }, accountCleanup: { enabled: false, intervalHours: 24, report: { url: 'https://tool.test/muse/dead', key: 'K', source: '', intervalMinutes: 30 } } },
+    '../models': {
+      Account: {
+        find: (f) => ({ select: (sel) => { assert.match(sel, /\+login_password/); return { lean: async () => [...accounts.values()].filter((d) => matches(d, f)) }; } }),
+        deleteOne: async (f) => { const d = accounts.get(f._id); if (d && matches(d, f)) { accounts.delete(f._id); return { deletedCount: 1 }; } return { deletedCount: 0 }; }
+      },
+      Setting: {}
+    },
+    './proxyPool': { pick: () => null },
+    './pool': { pool: { remove: (id) => removed.push(id) } }
+  }, '', { AbortSignal });
+  const check = async (cred) => ({ verdict: cred.includes('=d') ? 'alive' : 'dead', detail: '' });
+
+  // The tool is down: nothing is deleted.
+  let sent = null;
+  const down = await mod.runCleanup({ check, send: async () => { throw new Error('HTTP 503'); } });
+  assert.match(down.report_error, /503/);
+  assert.equal(accounts.size, 4);
+
+  const ok = await mod.runCleanup({ check, send: async (lines) => { sent = lines; return { ok: true }; } });
+  assert.equal(JSON.stringify(sent), JSON.stringify(['a@m.test|p%!A$1', 'b@m.test|']));
+  assert.equal(ok.reported, 2);
+  assert.equal(ok.no_email, 1);
+  assert.equal(JSON.stringify([...accounts.keys()].sort()), JSON.stringify(['c', 'd']));
+  assert.equal(JSON.stringify(removed.sort()), JSON.stringify(['a', 'b']));
+
+  // sendReport: text lines, Bearer key, ?gateway=<public host>; a refusal throws.
+  let call = null;
+  const post = async (url, body, opts) => { call = { url, body, opts }; return { status: 200, data: { ok: true, received: 2 } }; };
+  await mod.sendReport(['x@m.t|p'], { httpPost: post });
+  assert.equal(call.url, 'https://tool.test/muse/dead?gateway=gw.example');
+  assert.equal(call.body, 'x@m.t|p\n');
+  assert.equal(call.opts.headers.authorization, 'Bearer K');
+  await assert.rejects(mod.sendReport(['x'], { httpPost: async () => ({ status: 401, data: { ok: false, error: 'Unauthorized' } }) }), /401/);
 });

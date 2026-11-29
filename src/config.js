@@ -292,7 +292,16 @@ const config = Object.freeze({
   // Daily removal of accounts whose cookie Meta rejects (services/accountCleanup).
   accountCleanup: Object.freeze({
     enabled: bool('ACCOUNT_CLEANUP_ENABLED', false),
-    intervalHours: int('ACCOUNT_CLEANUP_INTERVAL_HOURS', 24, { min: 1, max: 168 })
+    intervalHours: int('ACCOUNT_CLEANUP_INTERVAL_HOURS', 24, { min: 1, max: 168 }),
+    // Report mode: dead-cookie accounts are sent as "email|password" lines to the
+    // relogin tool (POST {url}?gateway={source}, Bearer {key}) and deleted only once
+    // it accepted them. Set the URL to turn it on; runs every intervalMinutes.
+    report: Object.freeze({
+      url: str('DEAD_ACCOUNT_REPORT_URL', ''),
+      key: str('DEAD_ACCOUNT_REPORT_KEY', ''),
+      source: str('DEAD_ACCOUNT_REPORT_SOURCE', ''),
+      intervalMinutes: int('DEAD_ACCOUNT_REPORT_INTERVAL_MIN', 30, { min: 5, max: 1440 })
+    })
   }),
 
   accountImport: Object.freeze({

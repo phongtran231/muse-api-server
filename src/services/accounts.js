@@ -82,6 +82,7 @@ async function onboardAccount(body) {
       image: clampConcurrency(body.concurrency?.image),
       video: clampConcurrency(body.concurrency?.video)
     },
+    login_password: body.password ? String(body.password).slice(0, 500) : null,
     metadata: {
       ...(sessionId ? { session_id: sessionId } : {}),
       ...(body.email ? { email: String(body.email).slice(0, 200) } : {})

@@ -15,6 +15,9 @@ const AccountSchema = new mongoose.Schema(
     _id: { type: String, default: () => generateId('acct') },
     name: { type: String, required: true, trim: true, maxlength: 100 },
     credential: { type: String, required: true, select: false },
+    // Login password from the account shop line (email|code|password|cookie). Never
+    // serialized; sent only with the email to the relogin tool when the cookie dies.
+    login_password: { type: String, default: null, select: false },
     credential_type: { type: String, enum: ['cookie', 'wss', 'hybrid', 'init'], default: 'init' },
     wss_expires_at: { type: Date, default: null },
     proxy: { type: String, default: null, select: false },

@@ -74,6 +74,8 @@ const accountFields = {
   capabilities: capabilitiesSchema.optional(),
   concurrency: concurrencySchema.optional(),
   metadata: metadataSchema.optional(),
+  email: z.string().trim().max(200).optional().describe('Login email (kept in metadata.email).'),
+  password: z.string().max(500).optional().describe('Login password; stored hidden, used only to report dead cookies.'),
   validate: z.boolean().default(true)
 };
 
@@ -155,7 +157,8 @@ router
       enabled: body.enabled ?? true,
       capabilities: body.capabilities,
       concurrency: body.concurrency,
-      metadata: body.metadata || {}
+      metadata: { ...(body.metadata || {}), ...(body.email ? { email: body.email } : {}) },
+      login_password: body.password || null
     });
 
     let test = null;

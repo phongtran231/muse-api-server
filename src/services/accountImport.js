@@ -58,7 +58,8 @@ const REFERRAL_CODE_RE = /^[A-Z0-9_-]{3,32}$/;
  * by account shops ("email|code|password|cookie|"). Only the field holding
  * hatch_sess= is used as the cookie, an email field is kept as a label, and
  * the optional referral code in field 2 is extracted for HTTP invite-code
- * chaining; passwords are dropped and never stored.
+ * chaining. The password (field before the cookie in "email|code|password|cookie")
+ * is stored hidden on the account (login_password) for the dead-cookie report.
  * Lines without hatch_sess= are reported as invalid.
  */
 function parseCookieLines(text) {
@@ -81,7 +82,9 @@ function parseCookieLines(text) {
       const candidate = rawFields[1].toUpperCase();
       if (REFERRAL_CODE_RE.test(candidate)) ownCode = candidate;
     }
-    cookies.push({ line: i + 1, cookie, email, ownCode });
+    // email|code|password|cookie: the password is everything between the code and the cookie (may contain "|").
+    const password = EMAIL_RE.test(rawFields[0]) && cookieIdx >= 3 ? rawFields.slice(2, cookieIdx).join('|') || null : null;
+    cookies.push({ line: i + 1, cookie, email, ownCode, password });
   });
   return { cookies, invalid };
 }
@@ -371,7 +374,7 @@ async function createBatch(input) {
   const knownSessions = existingSessionIds(accounts);
   const items = [];
   const toQueue = [];
-  cookies.forEach(({ line, cookie, email, ownCode }, idx) => {
+  cookies.forEach(({ line, cookie, email, ownCode, password }, idx) => {
     const sid = sessionIdOf(cookie);
     const redeemCode = chain.codes[idx];
     const item = {
@@ -395,7 +398,7 @@ async function createBatch(input) {
       item.error = 'Duplicate: this session (hatch_sess) is already an account or appears earlier in the batch.';
     } else {
       if (sid) knownSessions.add(sid);
-      toQueue.push({ item, cookie, redeemCode });
+      toQueue.push({ item, cookie, redeemCode, password });
     }
     items.push(item);
   });
@@ -438,10 +441,10 @@ async function createBatch(input) {
     .zadd(BATCHES_KEY, Date.now(), batchId)
     .exec();
 
-  await queue.addBulk(toQueue.map(({ item, cookie, proxy, redeemCode }) => ({
+  await queue.addBulk(toQueue.map(({ item, cookie, proxy, redeemCode, password }) => ({
     name: 'import',
-    data: { batchId, index: item.index, name: item.name, email: item.email, cookie, proxy, validate: meta.validate, redeemCode },
-    // Cookies must not linger in Redis once processed.
+    data: { batchId, index: item.index, name: item.name, email: item.email, cookie, password, proxy, validate: meta.validate, redeemCode },
+    // Cookies and passwords must not linger in Redis once processed.
     opts: { jobId: `${batchId}-${item.index}`, removeOnComplete: true, removeOnFail: true }
   })));
   log.info({ batch: batchId, queued: toQueue.length, skipped: items.length - toQueue.length, invalid: invalid.length, redeem, initialCode: chain.initialCode }, 'Account import batch queued');
@@ -477,7 +480,7 @@ function withTimeout(promise, ms) {
 }
 
 async function processItem(job) {
-  const { batchId, index, name, email, cookie, proxy, validate, redeemCode, retries = 0, rateRetries = 0 } = job.data;
+  const { batchId, index, name, email, cookie, password, proxy, validate, redeemCode, retries = 0, rateRetries = 0 } = job.data;
   const item = await getItem(batchId, index);
   if (!item || item.status === 'canceled') return;
   item.status = 'processing';
@@ -501,7 +504,7 @@ async function processItem(job) {
         if (r.ok) log.info({ batch: batchId, index, name, code: redeemCode }, 'Redeemed invite code via HTTP');
         else log.warn({ batch: batchId, index, name, code: redeemCode, status: r.status, err: item.redeem_error }, 'Invite code redeem did not confirm');
       }
-      const onboarding = onboardAccount({ name, email, cookie: activeCookie, proxy, validate });
+      const onboarding = onboardAccount({ name, email, password, cookie: activeCookie, proxy, validate });
       try {
         const { account, test } = await withTimeout(onboarding, config.accountImport.itemTimeoutMs);
         Object.assign(item, { status: 'done', error: null, account_id: account._id, latency_ms: test?.latency_ms ?? null });
