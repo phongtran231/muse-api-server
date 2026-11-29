@@ -298,7 +298,9 @@ const config = Object.freeze({
     intervalHours: int('COOKIE_REFRESH_INTERVAL_HOURS', 24, { min: 1, max: 720 }),
     // Accounts per tick (one HTTP call each), so a big pool spreads over time.
     batch: int('COOKIE_REFRESH_BATCH', 20, { min: 1, max: 500 }),
-    concurrency: int('COOKIE_REFRESH_CONCURRENCY', 3, { min: 1, max: 20 })
+    concurrency: int('COOKIE_REFRESH_CONCURRENCY', 3, { min: 1, max: 20 }),
+    // A rotating wake proxy can need tens of seconds for one muse.ai call.
+    timeoutMs: int('COOKIE_REFRESH_TIMEOUT_SEC', 60, { min: 5, max: 300 }) * 1000
   }),
 
   // Daily removal of accounts whose cookie Meta rejects (services/accountCleanup).

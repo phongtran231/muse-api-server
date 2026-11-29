@@ -57,7 +57,7 @@ async function refreshOne(doc, { refresh = refreshSessionCookie } = {}) {
   const proxy = resolveProxy(doc.proxy || 'pool');
   const now = new Date();
   try {
-    const res = await refresh(info.cookie, proxy);
+    const res = await refresh(info.cookie, proxy, { timeoutMs: config.cookieRefresh.timeoutMs });
     const set = { cookie_refreshed_at: now };
     if (res.rotated) {
       const credential = withCookie(doc.credential, res.cookie);
@@ -80,7 +80,8 @@ async function refreshOne(doc, { refresh = refreshSessionCookie } = {}) {
       return 'dead';
     }
     // Network / proxy trouble: leave cookie_refreshed_at alone so the next tick retries.
-    log.warn({ account: doc._id, name: doc.name, err: sanitize(err.message).slice(0, 160) }, 'Cookie refresh attempt failed');
+    const reason = err.code === 'ERR_CANCELED' ? `no answer within ${config.cookieRefresh.timeoutMs / 1000}s` : sanitize(err.message).slice(0, 160);
+    log.warn({ account: doc._id, name: doc.name, err: reason }, 'Cookie refresh attempt failed');
     return 'failed';
   }
 }
