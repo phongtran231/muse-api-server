@@ -186,6 +186,11 @@ const config = Object.freeze({
   storage: Object.freeze({
     dir: path.resolve(ROOT_DIR, str('STORAGE_DIR', './storage')),
     retentionHours: int('FILE_RETENTION_HOURS', 2, { min: 1, max: 24 * 365 }),
+    // Disk guard: when the storage disk has less free space than this, the oldest
+    // media files are removed early (before FILE_RETENTION_HOURS) until it is back
+    // above minFreeGb + headroomGb. Keeps MongoDB from dying on a full disk.
+    minFreeGb: int('STORAGE_MIN_FREE_GB', 10, { min: 0, max: 10000 }),
+    freeHeadroomGb: int('STORAGE_FREE_HEADROOM_GB', 5, { min: 0, max: 10000 }),
     maxImageBytes: int('MAX_IMAGE_MB', 20, { min: 1, max: 200 }) * 1024 * 1024,
     maxVideoBytes: int('MAX_VIDEO_MB', 100, { min: 1, max: 2000 }) * 1024 * 1024,
     allowRemoteUrls: bool('ALLOW_REMOTE_MEDIA_URLS', true),

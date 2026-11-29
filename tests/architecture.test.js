@@ -1530,3 +1530,25 @@ test('daily account cleanup deletes only accounts Meta still rejects (401), once
   assert.equal(await mod.claimRun(now + 60e3), false);
   assert.equal(await mod.claimRun(now + 25 * 3600e3), true);
 });
+
+test('disk guard removes the oldest media files only while the disk is below the minimum free space', async () => {
+  const GB = 1024 ** 3;
+  const files = Array.from({ length: 10 }, (_, i) => ({ _id: `f${i}`, created_at: new Date(1000 + i), bytes: 2 * GB, path: `p${i}` }));
+  let free = 3 * GB; // below the 10 GB minimum
+  const deleted = [];
+  const m = isolated('src/services/maintenance.js', {
+    '../config': { ...config, storage: { dir: '/tmp', minFreeGb: 10, freeHeadroomGb: 5 } },
+    '../models': {
+      File: {
+        find: () => ({ sort: () => ({ select: () => ({ limit: () => ({ lean: async () => files.filter((f) => !deleted.includes(f._id)).sort((a, b) => a.created_at - b.created_at) }) }) }) })
+      }
+    },
+    './storage': { deleteFile: async (doc) => { deleted.push(doc._id); free += doc.bytes; } }
+  });
+  const removed = await m.enforceDiskGuard({ getFree: async () => free });
+  // needs 3 + 2n >= 15 GB -> 6 oldest files
+  assert.equal(removed, 6);
+  assert.equal(JSON.stringify(deleted), JSON.stringify(['f0', 'f1', 'f2', 'f3', 'f4', 'f5']));
+  // enough free space: nothing removed
+  assert.equal(await m.enforceDiskGuard({ getFree: async () => 50 * GB }), 0);
+});
