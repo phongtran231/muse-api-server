@@ -1655,7 +1655,7 @@ test('report mode: dead-cookie accounts go to the relogin tool as "email|passwor
   const accounts = new Map([
     ['a', mk('a', { metadata: { email: 'a@m.test' }, login_password: 'p%!A$1' })],
     ['b', mk('b', { name: 'b@m.test' })], // old account: no password stored
-    ['c', mk('c')], // no email: cannot be relogged
+    ['c', mk('c')], // no email: cannot be relogged, deleted without a report
     ['d', mk('d', { metadata: { email: 'd@m.test' } })] // cookie still alive
   ]);
   const removed = [];
@@ -1678,14 +1678,14 @@ test('report mode: dead-cookie accounts go to the relogin tool as "email|passwor
   let sent = null;
   const down = await mod.runCleanup({ check, send: async () => { throw new Error('HTTP 503'); } });
   assert.match(down.report_error, /503/);
-  assert.equal(accounts.size, 4);
+  assert.equal(JSON.stringify([...accounts.keys()].sort()), JSON.stringify(['a', 'b', 'd'])); // only the no-email one goes
 
   const ok = await mod.runCleanup({ check, send: async (lines) => { sent = lines; return { ok: true }; } });
   assert.equal(JSON.stringify(sent), JSON.stringify(['a@m.test|p%!A$1', 'b@m.test|']));
   assert.equal(ok.reported, 2);
-  assert.equal(ok.no_email, 1);
-  assert.equal(JSON.stringify([...accounts.keys()].sort()), JSON.stringify(['c', 'd']));
-  assert.equal(JSON.stringify(removed.sort()), JSON.stringify(['a', 'b']));
+  assert.equal(ok.no_email, 0); // already deleted by the first run
+  assert.equal(JSON.stringify([...accounts.keys()].sort()), JSON.stringify(['d']));
+  assert.equal(JSON.stringify(removed.sort()), JSON.stringify(['a', 'b', 'c']));
 
   // sendReport: text lines, Bearer key, ?gateway=<public host>; a refusal throws.
   let call = null;

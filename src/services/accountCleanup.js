@@ -12,7 +12,7 @@
  * Report mode (DEAD_ACCOUNT_REPORT_URL set, every DEAD_ACCOUNT_REPORT_INTERVAL_MIN):
  * the dead accounts are sent as "email|password" lines to the relogin tool and
  * deleted only after it accepted them; accounts without an email cannot be
- * relogged and are kept. Without a URL, ACCOUNT_CLEANUP_ENABLED deletes them daily.
+ * relogged and are deleted right away. Without a URL, ACCOUNT_CLEANUP_ENABLED deletes them daily.
  *
  * One run per interval per deployment: nodes claim the run atomically in the
  * settings collection ("account_cleanup"), so on a multi-node host only one node
@@ -123,20 +123,20 @@ async function runCleanup({ dryRun = false, check = checkCookie, report = report
   if (report) {
     const withEmail = dead.filter((d) => emailOf(d));
     result.no_email = dead.length - withEmail.length;
-    for (const d of dead) if (!emailOf(d) && result.kept.length < 50) result.kept.push({ id: d._id, name: d.name, verdict: 'dead', detail: 'no email: cannot be relogged, kept' });
+    const noEmail = dead.filter((d) => !emailOf(d)); // cannot be relogged: deleted without a report
     result.reported = 0;
-    toDelete = [];
+    toDelete = [...noEmail];
     if (withEmail.length && !dryRun) {
       try {
         result.report_response = await send(withEmail.map((d) => `${emailOf(d)}|${d.login_password || ''}`));
         result.reported = withEmail.length;
-        toDelete = withEmail;
+        toDelete.push(...withEmail);
       } catch (err) {
         result.report_error = sanitize(err.message).slice(0, 300);
         log.warn({ err: result.report_error, accounts: withEmail.length }, 'Dead accounts not accepted by the relogin tool; kept for the next run');
       }
     } else if (dryRun) {
-      toDelete = withEmail;
+      toDelete.push(...withEmail);
     }
   }
   for (const doc of toDelete) {
