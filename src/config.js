@@ -289,6 +289,18 @@ const config = Object.freeze({
     url: str('REDIS_URL', '')
   }),
 
+  // Rolling the session cookie forward without a login (services/cookieRefresh):
+  // POST muse.ai/api/auth/check re-issues hatch_sess with a fresh 30-day Max-Age.
+  // Each node refreshes the accounts of its own ACCOUNT_GROUP.
+  cookieRefresh: Object.freeze({
+    enabled: bool('COOKIE_REFRESH_ENABLED', true),
+    // How old an account's cookie may get before it is rolled forward.
+    intervalHours: int('COOKIE_REFRESH_INTERVAL_HOURS', 24, { min: 1, max: 720 }),
+    // Accounts per tick (one HTTP call each), so a big pool spreads over time.
+    batch: int('COOKIE_REFRESH_BATCH', 20, { min: 1, max: 500 }),
+    concurrency: int('COOKIE_REFRESH_CONCURRENCY', 3, { min: 1, max: 20 })
+  }),
+
   // Daily removal of accounts whose cookie Meta rejects (services/accountCleanup).
   accountCleanup: Object.freeze({
     enabled: bool('ACCOUNT_CLEANUP_ENABLED', false),

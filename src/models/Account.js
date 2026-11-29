@@ -20,6 +20,8 @@ const AccountSchema = new mongoose.Schema(
     login_password: { type: String, default: null, select: false },
     credential_type: { type: String, enum: ['cookie', 'wss', 'hybrid', 'init'], default: 'init' },
     wss_expires_at: { type: Date, default: null },
+    // Last time POST /api/auth/check rolled the session cookie forward (30-day Max-Age).
+    cookie_refreshed_at: { type: Date, default: null },
     proxy: { type: String, default: null, select: false },
     group: { type: String, default: '', index: true },
     enabled: { type: Boolean, default: true, index: true },

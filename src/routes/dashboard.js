@@ -23,6 +23,7 @@ const { serializeAccount, serializeApiKey, serializeJob } = require('../serializ
 const { onboardAccount } = require('../services/accounts');
 const accountImport = require('../services/accountImport');
 const accountCleanup = require('../services/accountCleanup');
+const cookieRefresh = require('../services/cookieRefresh');
 const proxyPool = require('../services/proxyPool');
 const { logger, sanitize } = require('../logger');
 const { ApiError, ErrorCodes } = require('../errors');
@@ -639,6 +640,36 @@ router.post('/api/accounts/:id/test', forwardToOwner(byParamId), async (req, res
   try {
     const test = await pool.test(req.params.id);
     res.json({ object: 'account_test', account_id: req.params.id, ...test });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Session cookie refresh (POST muse.ai/api/auth/check): status, run now, one account.
+router.get('/api/cookie-refresh', async (req, res, next) => {
+  try {
+    res.json(await cookieRefresh.status());
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/api/cookie-refresh/run', async (req, res, next) => {
+  try {
+    const limit = Math.max(1, Math.min(500, parseInt(req.body?.limit, 10) || config.cookieRefresh.batch));
+    res.json({ object: 'cookie_refresh', ...(await cookieRefresh.runRefresh({ limit })) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/api/accounts/:id/refresh-cookie', forwardToOwner(byParamId), async (req, res, next) => {
+  try {
+    const doc = await Account.findById(req.params.id).select('+credential +proxy').lean();
+    if (!doc) throw new ApiError(ErrorCodes.RESOURCE_NOT_FOUND, { message: 'Account not found' });
+    const outcome = await cookieRefresh.refreshOne(doc);
+    const fresh = await Account.findById(req.params.id).select('+credential +proxy').lean();
+    res.json({ object: 'cookie_refresh', account_id: req.params.id, outcome, account: serializeAccount(fresh, pool.snapshot().accounts[req.params.id] || null) });
   } catch (err) {
     next(err);
   }

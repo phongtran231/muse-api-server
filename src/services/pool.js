@@ -956,6 +956,22 @@ class AccountPool extends EventEmitter {
     throw lastErr;
   }
 
+  /**
+   * Stores a credential refreshed out of band (services/cookieRefresh) on the live
+   * entry. The upstream keeps honouring the previous cookie, so the connected
+   * client is deliberately left alone: retiring it would drop running jobs.
+   */
+  applyRefreshedCredential(accountId, credential) {
+    const entry = this.entries.get(accountId);
+    if (!entry || !credential || entry.doc.credential === credential) return false;
+    const info = describeCredential(credential);
+    if (describeCredential(entry.doc.credential).has_cookie && !info.has_cookie) return false; // never downgrade
+    entry.doc.credential = credential;
+    entry.doc.credential_type = info.type;
+    entry.doc.wss_expires_at = info.wss_expires_at ? new Date(info.wss_expires_at) : null;
+    return true;
+  }
+
   _persistRenewedCredential(entry, client) {
     const renewed = client.refreshedCredential
       || (client.wsUrl && client.hybridMode ? buildHybrid(client.wsUrl, client.cookies) : null)

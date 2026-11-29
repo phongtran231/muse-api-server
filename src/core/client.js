@@ -2044,7 +2044,55 @@ async function fetchWssFromCookie(cookieString, proxy = null, options = {}) {
   }
 }
 
+/**
+ * Rolls the session cookie forward without a login: POST /api/auth/check answers
+ * 200 {ok, access_token, outcome: "validated"} and re-issues hatch_sess with a
+ * fresh Max-Age (30 days, hatch_gw 1 year). The old cookie keeps working, so this
+ * is safe to call while a socket of the same account is connected.
+ *
+ * Returns { cookie, rotated, accessToken, outcome }; `cookie` is the merged jar
+ * (unchanged when the upstream sent no new cookie). Throws on a non-2xx answer,
+ * with code MUSE_AUTH_EXPIRED on 401/403 so callers can tell a dead cookie from
+ * a network problem.
+ */
+async function refreshSessionCookie(cookieString, proxy = null, { timeoutMs = 30000, httpPost = axios.post } = {}) {
+  const clean = extractCookie(cookieString) || '';
+  if (!clean.includes('hatch_sess=')) {
+    throw new Error('Invalid cookie: it must contain hatch_sess=... (upstream login session).');
+  }
+  const proxyUrl = resolveProxy(proxy);
+  let agent = null;
+  if (proxyUrl) {
+    const { HttpsProxyAgent } = require('https-proxy-agent');
+    agent = new HttpsProxyAgent(proxyUrl);
+  }
+  const res = await httpPost('https://muse.ai/api/auth/check', {}, {
+    headers: { ...MUSE_BROWSER_HEADERS, cookie: clean, 'content-type': 'application/json' },
+    validateStatus: () => true,
+    maxRedirects: 0,
+    ...(agent ? { httpsAgent: agent, proxy: false } : {}),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (res.status === 401 || res.status === 403) {
+    const err = new Error(`The upstream rejected the session cookie (HTTP ${res.status}).`);
+    err.code = 'MUSE_AUTH_EXPIRED';
+    throw err;
+  }
+  if (res.status < 200 || res.status >= 300 || res.data?.ok === false) {
+    throw new Error(`/api/auth/check responded with HTTP ${res.status}${res.data?.error ? `: ${String(res.data.error).slice(0, 120)}` : ''}`);
+  }
+  const merged = mergeSetCookies(clean, res.headers?.['set-cookie'] || res.headers?.getSetCookie?.() || []);
+  return {
+    cookie: merged || clean,
+    rotated: Boolean(merged) && merged !== clean,
+    accessToken: res.data?.access_token || null,
+    outcome: res.data?.outcome || null
+  };
+}
+
 module.exports = {
   MuseClient,
-  fetchWssFromCookie
+  fetchWssFromCookie,
+  refreshSessionCookie,
+  mergeSetCookies
 };

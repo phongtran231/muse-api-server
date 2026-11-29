@@ -1696,3 +1696,99 @@ test('report mode: dead-cookie accounts go to the relogin tool as "email|passwor
   assert.equal(call.opts.headers.authorization, 'Bearer K');
   await assert.rejects(mod.sendReport(['x'], { httpPost: async () => ({ status: 401, data: { ok: false, error: 'Unauthorized' } }) }), /401/);
 });
+
+test('auth/check rolls the session cookie forward: new hatch_sess kept, wss part preserved, 401 reported', async () => {
+  const calls = [];
+  const { refreshSessionCookie } = isolated('src/core/client.js', { axios: {}, ws: {} }, '', { AbortSignal });
+  const cookie = 'datr=a; hatch_sess=old.v1%3Axyz; hatch_gw=g1';
+  const post = (answer) => async (url, body, opts) => {
+    calls.push({ url, body, headers: opts.headers });
+    return answer;
+  };
+  const ok = await refreshSessionCookie(cookie, null, {
+    httpPost: post({
+      status: 200,
+      data: { ok: true, access_token: 'ABRA', viewer_id: 'v1', outcome: 'validated' },
+      // Meta sends a delete + the fresh value together; only the fresh one counts.
+      headers: { 'set-cookie': ['hatch_sess=; Max-Age=0; Path=/', 'hatch_sess=new.v1%3Aabc; Max-Age=2592000; Path=/', 'hatch_gw=g2; Max-Age=31536000'] }
+    })
+  });
+  assert.equal(calls[0].url, 'https://muse.ai/api/auth/check');
+  assert.equal(Object.keys(calls[0].body).length, 0);
+  assert.equal(calls[0].headers.cookie, cookie);
+  assert.equal(calls[0].headers.origin, 'https://muse.ai');
+  assert.equal(calls[0].headers['sec-fetch-site'], 'same-origin');
+  assert.equal(ok.rotated, true);
+  assert.equal(ok.accessToken, 'ABRA');
+  assert.equal(ok.outcome, 'validated');
+  assert.match(ok.cookie, /hatch_sess=new\.v1%3Aabc/);
+  assert.match(ok.cookie, /datr=a/); // other cookies kept
+  assert.match(ok.cookie, /hatch_gw=g2/);
+  assert.ok(!ok.cookie.includes('old.v1'));
+
+  // 200 without a new cookie: valid, nothing to store.
+  const same = await refreshSessionCookie(cookie, null, { httpPost: post({ status: 200, data: { ok: true, outcome: 'validated' }, headers: {} }) });
+  assert.equal(same.rotated, false);
+  assert.equal(same.cookie, cookie);
+
+  // A rejected cookie is told apart from other failures.
+  await assert.rejects(refreshSessionCookie(cookie, null, { httpPost: post({ status: 401, data: {}, headers: {} }) }), (e) => e.code === 'MUSE_AUTH_EXPIRED');
+  await assert.rejects(refreshSessionCookie(cookie, null, { httpPost: post({ status: 500, data: {}, headers: {} }) }), (e) => !e.code && /HTTP 500/.test(e.message));
+  await assert.rejects(refreshSessionCookie('wss://x/y', null, { httpPost: post({ status: 200, data: {}, headers: {} }) }), /hatch_sess/);
+});
+
+test('cookie refresh cycle: stores the new cookie, keeps the live client, marks a rejected cookie expired', async () => {
+  const docs = new Map([
+    ['a', { _id: 'a', name: 'a', group: '', enabled: true, credential: 'wss://gw/a?auth_token=t\nhatch_sess=a1', cookie_refreshed_at: null }],
+    ['b', { _id: 'b', name: 'b', group: '', enabled: true, credential: 'hatch_sess=b1', cookie_refreshed_at: new Date(Date.now() - 48 * 3600e3) }],
+    ['c', { _id: 'c', name: 'c', group: '', enabled: true, credential: 'hatch_sess=c1', cookie_refreshed_at: null }],
+    ['d', { _id: 'd', name: 'd', group: '', enabled: true, credential: 'hatch_sess=d1', cookie_refreshed_at: new Date() }] // refreshed just now
+  ]);
+  const updates = [];
+  const applied = [];
+  let query = null;
+  const mod = isolated('src/services/cookieRefresh.js', {
+    '../config': { ...config, pool: { ...config.pool, group: '' }, cookieRefresh: { enabled: true, intervalHours: 24, batch: 20, concurrency: 2 } },
+    '../models': {
+      Account: {
+        find: (f) => { query = f; return { select: () => ({ sort: () => ({ limit: () => ({ lean: async () => [...docs.values()].filter((d) => !d.cookie_refreshed_at || d.cookie_refreshed_at < f.$or[2].cookie_refreshed_at.$lt) }) }) }) }; },
+        updateOne: async (f, u) => { updates.push({ id: f._id, set: u.$set }); Object.assign(docs.get(f._id), u.$set); return {}; },
+        countDocuments: async () => 0
+      }
+    },
+    '../core/client': {
+      refreshSessionCookie: async (cookie) => {
+        if (cookie.includes('c1')) { const e = new Error('rejected'); e.code = 'MUSE_AUTH_EXPIRED'; throw e; }
+        if (cookie.includes('b1')) return { cookie, rotated: false, outcome: 'validated' };
+        return { cookie: cookie.replace('a1', 'a2'), rotated: true, accessToken: 'T', outcome: 'validated' };
+      }
+    },
+    './pool': { pool: { applyRefreshedCredential: (id, cred) => applied.push([id, cred]) } }
+  });
+
+  const r = await mod.runRefresh();
+  assert.equal(r.due, 3); // 'd' was refreshed inside the interval
+  assert.deepEqual([r.rotated, r.validated, r.dead, r.failed], [1, 1, 1, 0]);
+  // The wss:// part survives; only the cookie line changed.
+  const a = updates.find((u) => u.id === 'a');
+  assert.equal(a.set.credential, 'wss://gw/a?auth_token=t\nhatch_sess=a2');
+  assert.equal(a.set.credential_type, 'hybrid');
+  assert.ok(Number.isFinite(Date.parse(a.set.cookie_refreshed_at)));
+  assert.deepEqual(applied, [['a', 'wss://gw/a?auth_token=t\nhatch_sess=a2']]); // live entry updated, client untouched
+  // Valid but unchanged: only the timestamp moves, no credential write.
+  assert.deepEqual(Object.keys(updates.find((u) => u.id === 'b').set), ['cookie_refreshed_at']);
+  // Rejected cookie: account marked expired for the recovery / cleanup paths.
+  const c = updates.find((u) => u.id === 'c');
+  assert.equal(c.set.status, 'expired');
+  assert.equal(c.set.last_error.code, 'upstream_auth_failed');
+  assert.equal(query.group, '');
+  assert.equal(query.enabled, true);
+
+  // Everything just got a timestamp: the next tick has nothing to do.
+  assert.equal((await mod.runRefresh()).due, 0);
+  // Network trouble: no write at all, so the next tick retries that account.
+  const before = updates.length;
+  const outcome = await mod.refreshOne({ _id: 'a', name: 'a', credential: 'hatch_sess=a2' }, { refresh: async () => { throw new Error('ETIMEDOUT'); } });
+  assert.equal(outcome, 'failed');
+  assert.equal(updates.length, before);
+});
