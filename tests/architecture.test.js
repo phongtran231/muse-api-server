@@ -1838,3 +1838,43 @@ test('a "24h limit" reply only pauses the account briefly while it still has top
   assert.equal(withTopup.doc.capability_limits.video.until, until);
   pool.stop?.();
 });
+
+test('pool.capacity reports this node\'s free video slots and why the rest cannot take a job', () => {
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async () => ({}) }, Job: {}, Setting: {} },
+    './proxyPool': { job: { hasUsable: () => false }, pick: () => null, list: () => [] },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true }), setProxyPoolPicker: () => {}, resolveProxy: (p) => p || null, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': { MuseClient: class {}, fetchWssFromCookie: async () => ({}) }
+  }, '', { AbortSignal });
+  const pool = new mod.AccountPool();
+  const now = Date.now();
+  const add = (id, over = {}) => pool.entries.set(id, {
+    id, removed: false, status: 'online', cooldownUntil: 0, sleeping: false,
+    active: { chat: 0, image: 0, video: 0 }, failures: 0, recentUses: { chat: [], image: [], video: [] }, lastUsedAt: 0, readyAt: 0,
+    ...over,
+    doc: { _id: id, name: id, enabled: true, quota: null, capabilities: {}, concurrency: {}, ...(over.doc || {}) }
+  });
+
+  add('free1');
+  add('free2', { sleeping: true });                                     // ngủ vẫn là slot dùng được
+  add('busy', { active: { chat: 0, image: 0, video: 1 } });              // đang chạy video
+  add('paused', { doc: { capability_limits: { video: { until: new Date(now + 60e3).toISOString() } } } });
+  add('nocredit', { doc: { quota: { usage_percent: 100, topup_balance: 0, topup_status: 'exhausted' } } });
+  add('cooling', { cooldownUntil: now + 60e3 });
+  add('dead', { status: 'expired' });
+  add('novideo', { doc: { capabilities: { video: false } } });
+  add('off', { doc: { enabled: false } });
+
+  const c = pool.capacity(now);
+  assert.equal(c.loaded, 9);
+  assert.equal(c.disabled, 1);
+  const v = c.per_capability.video;
+  assert.equal(v.usable_accounts, 2); // free1 + free2 ('busy' đã dùng hết slot của nó)
+  assert.equal(v.available, 2);
+  assert.equal(v.active, 1);
+  assert.equal(v.sleeping, 1);
+  assert.equal(JSON.stringify(v.blocked), JSON.stringify({ capability_paused: 1, quota_exhausted: 1, cooldown: 1, expired: 1, capability_off: 1 }));
+  // Cùng lúc đó chat vẫn rảnh trên các acc chỉ bị tạm dừng video.
+  assert.ok(c.per_capability.chat.usable_accounts > v.usable_accounts);
+  pool.stop?.();
+});

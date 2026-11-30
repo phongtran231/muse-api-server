@@ -500,6 +500,46 @@ class AccountPool extends EventEmitter {
     return free;
   }
 
+  /**
+   * Capacity of THIS node (it only holds the accounts of its ACCOUNT_GROUP), with the
+   * reason each account cannot take a job right now. /admin/api/capacity sums this over
+   * the nodes of the deployment, so the real number of accounts able to make a video is
+   * visible from outside (nginx pins /admin to node 1).
+   */
+  capacity(now = Date.now()) {
+    const out = { node: config.server.nodeId, group: config.pool.group, loaded: 0, disabled: 0, per_capability: {} };
+    const caps = ['chat', 'image', 'video'];
+    const blank = () => ({ active: 0, available: 0, limit: 0, usable_accounts: 0, sleeping: 0, blocked: { capability_paused: 0, quota_exhausted: 0, cooldown: 0, expired: 0, capability_off: 0 } });
+    for (const cap of caps) out.per_capability[cap] = blank();
+    for (const entry of this.entries.values()) {
+      if (entry.removed) continue;
+      out.loaded += 1;
+      if (!entry.doc.enabled) {
+        out.disabled += 1;
+        continue;
+      }
+      for (const cap of caps) {
+        const c = out.per_capability[cap];
+        c.active += entry.active[cap];
+        if (entry.doc.capabilities?.[cap] === false) {
+          c.blocked.capability_off += 1;
+          continue;
+        }
+        const limit = this.limitFor(entry, cap);
+        c.limit += limit;
+        if (this._isCapabilityLimited(entry, cap, now)) { c.blocked.capability_paused += 1; continue; }
+        if (entry.status === 'expired') { c.blocked.expired += 1; continue; }
+        if (entry.cooldownUntil > now) { c.blocked.cooldown += 1; continue; }
+        if (this._isQuotaBlocked(entry, now)) { c.blocked.quota_exhausted += 1; continue; }
+        const free = Math.max(0, limit - entry.active[cap]);
+        c.available += free;
+        if (free > 0) c.usable_accounts += 1;
+        if (entry.sleeping) c.sleeping += 1;
+      }
+    }
+    return out;
+  }
+
   availableAccountIds(capability) {
     const now = Date.now();
     return [...this.entries.values()]

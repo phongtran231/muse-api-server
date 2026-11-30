@@ -356,6 +356,91 @@ router.get('/api/overview', async (req, res, next) => {
 });
 
 // Accounts list
+/**
+ * Capacity of the whole deployment: this node plus every other node of
+ * ACCOUNT_GROUP_URLS (nginx pins /admin to node 1, so a single node only sees the
+ * accounts of its own group). `?local=1` answers for this node only — that is what the
+ * fan-out asks the others, so it never recurses.
+ *
+ * `video.enough` compares supply with demand: usable accounts x how many videos one
+ * account can finish per hour x the measured success rate, divided by the jobs that
+ * came in over the last hour. Below 1 the queue can only grow.
+ */
+router.get('/api/capacity', async (req, res, next) => {
+  try {
+    const local = pool.capacity();
+    if (req.query.local === '1') return res.json({ object: 'capacity_node', ...local });
+
+    const urls = Object.entries(config.pool.groupUrls).filter(([group]) => group !== config.pool.group);
+    const others = await Promise.all(urls.map(async ([group, url]) => {
+      try {
+        const r = await axios.get(`${url}/admin/api/capacity?local=1`, {
+          headers: { 'x-admin-key': config.security.adminApiKey },
+          timeout: 15000,
+          validateStatus: () => true
+        });
+        if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+        return r.data;
+      } catch (err) {
+        log.warn({ group, err: err.message }, 'Reading the capacity of another node failed');
+        return { node: `group:${group || '(default)'}`, group, error: sanitize(err.message).slice(0, 120) };
+      }
+    }));
+
+    const nodes = [local, ...others];
+    const total = { loaded: 0, disabled: 0, per_capability: {} };
+    for (const cap of ['chat', 'image', 'video']) {
+      total.per_capability[cap] = { active: 0, available: 0, limit: 0, usable_accounts: 0, sleeping: 0, blocked: { capability_paused: 0, quota_exhausted: 0, cooldown: 0, expired: 0, capability_off: 0 } };
+    }
+    for (const n of nodes) {
+      if (n.error) continue;
+      total.loaded += n.loaded || 0;
+      total.disabled += n.disabled || 0;
+      for (const [cap, c] of Object.entries(n.per_capability || {})) {
+        const t = total.per_capability[cap];
+        if (!t) continue;
+        for (const k of ['active', 'available', 'limit', 'usable_accounts', 'sleeping']) t[k] += c[k] || 0;
+        for (const k of Object.keys(t.blocked)) t.blocked[k] += c.blocked?.[k] || 0;
+      }
+    }
+
+    const hourAgo = new Date(Date.now() - 3600 * 1000);
+    const [queued, running, demand, done1h, failed1h, canceled1h, benchmarks] = await Promise.all([
+      Job.countDocuments({ status: 'queued' }),
+      Job.countDocuments({ status: 'running' }),
+      Job.countDocuments({ type: 'video', created_at: { $gte: hourAgo } }),
+      Job.countDocuments({ type: 'video', status: 'succeeded', updated_at: { $gte: hourAgo } }),
+      Job.countDocuments({ type: 'video', status: 'failed', updated_at: { $gte: hourAgo } }),
+      Job.countDocuments({ type: 'video', status: 'canceled', updated_at: { $gte: hourAgo } }),
+      benchmarkFor('video')
+    ]);
+    const avgSec = benchmarks[0]?.avgDurationMs ? benchmarks[0].avgDurationMs / 1000 : null;
+    const finished = done1h + failed1h;
+    const successRate = finished ? done1h / finished : null;
+    const usable = total.per_capability.video.usable_accounts + total.per_capability.video.active;
+    const perHour = avgSec ? (3600 / avgSec) * usable * (successRate ?? 1) : null;
+
+    res.json({
+      object: 'capacity',
+      group: config.pool.group,
+      nodes: nodes.map((n) => ({ node: n.node, group: n.group, loaded: n.loaded ?? null, video: n.per_capability?.video ?? null, error: n.error })),
+      accounts: { loaded: total.loaded, disabled: total.disabled },
+      slots: total.per_capability,
+      jobs: { queued, running, video_last_hour: { created: demand, succeeded: done1h, failed: failed1h, canceled: canceled1h } },
+      video: {
+        avg_sec: avgSec ? Number(avgSec.toFixed(1)) : null,
+        success_rate: successRate === null ? null : Number(successRate.toFixed(3)),
+        accounts_for_video: usable,
+        capacity_per_hour: perHour === null ? null : Math.round(perHour),
+        demand_per_hour: demand,
+        enough: perHour === null || !demand ? null : Number((perHour / demand).toFixed(2))
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/api/accounts', async (req, res, next) => {
   try {
     const docs = await Account.find({}).sort({ created_at: -1 }).select('+credential +proxy').lean();
