@@ -85,6 +85,11 @@ function isUpstreamRateLimited(err) {
 const CAP_RE = /\b(daily|weekly|24[- ]?hours?|today['’]?s?|per[- ]day|per[- ]week)\b[^.!?\n]{0,40}\b(limits?|caps?|quotas?|allowance)\b|\b(reached|hit|used up|exhausted|maxed out|run out of)\b[^.!?\n]{0,40}\b(limits?|caps?|quotas?|allowance|generations?|credits?)\b|\bno (more )?(video |image )?(generations?|credits?) (left|remaining)\b|\b(limit|quota) (resets?|will reset|refreshes)\b|\bfree (weekly )?(allowance|limit|tier|usage)\b[^.!?\n]{0,30}\b100 ?%|\bconfirm (the )?(extra|additional|top-?up) tokens?\b/i;
 const BLOCKED_RE = /\b(video|image) generation (is |isn['’]t |is not )?(currently )?(not )?(available|enabled|supported|turned on) (for|on|in) (your|this) (account|region|country|plan)\b|\b(your|this) (account|plan) (can['’]?t|cannot|isn['’]t able to|is not able to|doesn['’]t have access to|does not have access to|is not eligible)\b[^.!?\n]{0,40}\b(videos?|images?|generation)\b|\b(don['’]?t|do not) have access to (video|image) generation\b|\b(video|image) generation (has been|is) (disabled|restricted|blocked|paused)\b/i;
 const CAPABILITY_LIMIT_MS = 24 * 60 * 60 * 1000;
+// A "you reached your 24h video limit" reply is NOT a hard lock while the account
+// still has top-up credits: verified live on 2026-11-30, three such benched accounts
+// produced videos minutes later. Pause them briefly instead of benching for a day,
+// so the pool keeps them instead of silently shrinking.
+const SOFT_CAP_MS = 15 * 60 * 1000;
 // Muse's own video/image backend failed (seen in bursts: "the video service is
 // overloaded right now — it returned a 503"). Neither the prompt nor the account
 // is at fault. Content refusals ("I can't make that video as described") do not match.
@@ -281,18 +286,31 @@ class AccountPool extends EventEmitter {
     return at > Date.now() ? new Date(at).toISOString() : null;
   }
 
+  /** True when the upstream still has paid top-up credits to serve this account from. */
+  _hasTopupLeft(entry) {
+    const q = entry?.doc?.quota;
+    if (!q) return false;
+    return Number(q.topup_balance) > 0 && !/exhaust|insufficient|depleted|exceeded|empty/i.test(q.topup_status || '');
+  }
+
   /**
-   * Stops sending `capability` jobs to an account until `until` (default 24h):
-   * its daily cap was reached ('cap') or it may not use the capability ('blocked').
+   * Stops sending `capability` jobs to an account until `until`: its cap was reached
+   * ('cap') or it may not use the capability ('blocked'). Without an explicit `until`,
+   * a 'cap' on an account that still has top-up credits only pauses SOFT_CAP_MS
+   * (the upstream keeps serving it); anything else waits CAPABILITY_LIMIT_MS.
    * Persisted, so a restart keeps the pause.
    */
   limitCapability(accountId, capability, { kind, message = null, until = null } = {}) {
     const entry = this.entries.get(accountId);
     if (!entry) return;
-    const limit = { kind, until: new Date(until || Date.now() + CAPABILITY_LIMIT_MS).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
+    const soft = !until && kind === 'cap' && this._hasTopupLeft(entry);
+    const limit = { kind, soft: soft || undefined, until: new Date(until || Date.now() + (soft ? SOFT_CAP_MS : CAPABILITY_LIMIT_MS)).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
     entry.doc.capability_limits = { ...(entry.doc.capability_limits || {}), [capability]: limit };
     Account.updateOne({ _id: accountId }, { $set: { [`capability_limits.${capability}`]: limit } }).catch((err) => log.warn({ account: accountId, err: err.message }, 'Failed to persist capability limit'));
-    log.warn({ account: accountId, name: entry.doc.name, capability, kind, until: limit.until }, `Account ${kind === 'cap' ? 'reached its limit' : 'is blocked'} for ${capability}; no ${capability} jobs until ${limit.until}`);
+    log.warn({ account: accountId, name: entry.doc.name, capability, kind, soft, topup: entry.doc.quota?.topup_balance ?? null, until: limit.until },
+      soft
+        ? `Account says it hit its ${capability} limit but still has top-up credits; pausing only ${SOFT_CAP_MS / 60000} min (until ${limit.until})`
+        : `Account ${kind === 'cap' ? 'reached its limit' : 'is blocked'} for ${capability}; no ${capability} jobs until ${limit.until}`);
   }
 
   _isHealthy(entry, now = Date.now()) {
@@ -1450,4 +1468,4 @@ class AccountPool extends EventEmitter {
 
 const pool = new AccountPool();
 
-module.exports = { pool, AccountPool, Lease, detectAccountLimit, detectUpstreamOverload, isWeeklyCap };
+module.exports = { pool, AccountPool, Lease, detectAccountLimit, detectUpstreamOverload, isWeeklyCap, SOFT_CAP_MS, CAPABILITY_LIMIT_MS };

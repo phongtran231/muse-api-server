@@ -1792,3 +1792,49 @@ test('cookie refresh cycle: stores the new cookie, keeps the live client, marks 
   assert.equal(outcome, 'failed');
   assert.equal(updates.length, before);
 });
+
+test('a "24h limit" reply only pauses the account briefly while it still has top-up credits', async () => {
+  const saved = [];
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async (f, u) => { saved.push({ id: f._id, set: u.$set }); return {}; } }, Job: { find: () => ({ select: () => ({ sort: () => ({ lean: async () => [] }) }) }) }, Setting: {} },
+    './proxyPool': { job: { hasUsable: () => false }, pick: () => null, list: () => [] },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true, type: 'cookie' }), setProxyPoolPicker: () => {}, resolveProxy: (p) => p || null, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': { MuseClient: class {}, fetchWssFromCookie: async () => ({}) }
+  }, '', { AbortSignal });
+  const pool = new mod.AccountPool();
+  const add = (id, quota) => {
+    pool.entries.set(id, {
+      id, removed: false, doc: { _id: id, name: id, enabled: true, quota, capabilities: {}, concurrency: {}, credential: 'hatch_sess=x' },
+      status: 'online', cooldownUntil: 0, active: { chat: 0, image: 0, video: 0 }, failures: 0, recentUses: { chat: [], image: [], video: [] }, lastUsedAt: 0, readyAt: 0
+    });
+    return pool.entries.get(id);
+  };
+  const withTopup = add('a', { usage_percent: 100, usage_status: 'sufficient', topup_balance: 44_000_000, topup_status: 'sufficient' });
+  const spent = add('b', { usage_percent: 100, usage_status: 'sufficient', topup_balance: 0, topup_status: 'exhausted' });
+  const mins = (iso) => Math.round((Date.parse(iso) - Date.now()) / 60000);
+
+  // Còn credit top-up: chỉ nghỉ 15 phút, và vẫn là slot dùng được sau đó.
+  pool.limitCapability('a', 'video', { kind: 'cap', message: 'You have reached your video limit for the last 24 hours.' });
+  assert.equal(mins(withTopup.doc.capability_limits.video.until), 15);
+  assert.equal(withTopup.doc.capability_limits.video.soft, true);
+  assert.equal(mins(saved.find((x) => x.id === 'a').set['capability_limits.video'].until), 15); // ghi vào DB cùng mốc
+  assert.equal(pool.availableSlots('video'), 0); // đang nghỉ 15 phút ('b' bị loại hẳn vì hết credit)
+  // Hết 15 phút là quay lại pool ngay, thay vì mất cả ngày.
+  withTopup.doc.capability_limits.video.until = new Date(Date.now() - 1000).toISOString();
+  assert.equal(pool.availableSlots('video'), 1);
+
+  // Hết credit: giữ nguyên 24 giờ.
+  pool.limitCapability('b', 'video', { kind: 'cap', message: 'You have reached your video limit for the last 24 hours.' });
+  assert.equal(mins(spent.doc.capability_limits.video.until), 24 * 60);
+  assert.equal(spent.doc.capability_limits.video.soft, undefined);
+
+  // "blocked" (không được dùng capability) vẫn 24 giờ dù còn credit.
+  pool.limitCapability('a', 'image', { kind: 'blocked', message: 'Video generation is not available for your account.' });
+  assert.equal(mins(withTopup.doc.capability_limits.image.until), 24 * 60);
+
+  // Hạn mức tuần: dispatcher truyền until = lúc quota reset, không bị rút ngắn.
+  const until = new Date(Date.now() + 72 * 3600e3).toISOString();
+  pool.limitCapability('a', 'video', { kind: 'cap', message: 'Your free weekly allowance is at 100%.', until });
+  assert.equal(withTopup.doc.capability_limits.video.until, until);
+  pool.stop?.();
+});
