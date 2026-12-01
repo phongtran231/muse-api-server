@@ -90,6 +90,12 @@ const CAPABILITY_LIMIT_MS = 24 * 60 * 60 * 1000;
 // produced videos minutes later. Pause them briefly instead of benching for a day,
 // so the pool keeps them instead of silently shrinking.
 const SOFT_CAP_MS = 15 * 60 * 1000;
+// "video generation isn't available in your country or region" is NOT permanent either:
+// on 2026-12-01 Meta answered it for most attempts on three gateways while the same
+// accounts kept succeeding on a fourth, and single accounts alternated between the two
+// answers minutes apart. It follows the VM / attempt, not the account, so benching for a
+// day empties the pool (2000 accounts in one hour) instead of waiting out the wobble.
+const REGION_RE = /\b(country|region)\b/i;
 // Muse's own video/image backend failed (seen in bursts: "the video service is
 // overloaded right now — it returned a 503"). Neither the prompt nor the account
 // is at fault. Content refusals ("I can't make that video as described") do not match.
@@ -303,14 +309,17 @@ class AccountPool extends EventEmitter {
   limitCapability(accountId, capability, { kind, message = null, until = null } = {}) {
     const entry = this.entries.get(accountId);
     if (!entry) return;
-    const soft = !until && kind === 'cap' && this._hasTopupLeft(entry);
+    const region = REGION_RE.test(String(message || ''));
+    const soft = !until && (region || (kind === 'cap' && this._hasTopupLeft(entry)));
     const limit = { kind, soft: soft || undefined, until: new Date(until || Date.now() + (soft ? SOFT_CAP_MS : CAPABILITY_LIMIT_MS)).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
     entry.doc.capability_limits = { ...(entry.doc.capability_limits || {}), [capability]: limit };
     Account.updateOne({ _id: accountId }, { $set: { [`capability_limits.${capability}`]: limit } }).catch((err) => log.warn({ account: accountId, err: err.message }, 'Failed to persist capability limit'));
-    log.warn({ account: accountId, name: entry.doc.name, capability, kind, soft, topup: entry.doc.quota?.topup_balance ?? null, until: limit.until },
-      soft
-        ? `Account says it hit its ${capability} limit but still has top-up credits; pausing only ${SOFT_CAP_MS / 60000} min (until ${limit.until})`
-        : `Account ${kind === 'cap' ? 'reached its limit' : 'is blocked'} for ${capability}; no ${capability} jobs until ${limit.until}`);
+    log.warn({ account: accountId, name: entry.doc.name, capability, kind, soft, region, topup: entry.doc.quota?.topup_balance ?? null, until: limit.until },
+      region
+        ? `The upstream refused ${capability} for this account's country or region; pausing only ${SOFT_CAP_MS / 60000} min (until ${limit.until})`
+        : soft
+          ? `Account says it hit its ${capability} limit but still has top-up credits; pausing only ${SOFT_CAP_MS / 60000} min (until ${limit.until})`
+          : `Account ${kind === 'cap' ? 'reached its limit' : 'is blocked'} for ${capability}; no ${capability} jobs until ${limit.until}`);
   }
 
   _isHealthy(entry, now = Date.now()) {

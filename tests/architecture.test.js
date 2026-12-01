@@ -1878,3 +1878,32 @@ test('pool.capacity reports this node\'s free video slots and why the rest canno
   assert.ok(c.per_capability.chat.usable_accounts > v.usable_accounts);
   pool.stop?.();
 });
+
+test('a country/region refusal pauses the account 15 min, not a day', () => {
+  const saved = [];
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async (f, u) => { saved.push({ id: f._id, set: u.$set }); return {}; } }, Job: {}, Setting: {} },
+    './proxyPool': { job: { hasUsable: () => false }, pick: () => null, list: () => [] },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true }), setProxyPoolPicker: () => {}, resolveProxy: (p) => p || null, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': { MuseClient: class {}, fetchWssFromCookie: async () => ({}) }
+  }, '', { AbortSignal });
+  const pool = new mod.AccountPool();
+  const entry = { id: 'a', removed: false, status: 'online', cooldownUntil: 0, active: { chat: 0, image: 0, video: 0 }, failures: 0, recentUses: { chat: [], image: [], video: [] }, lastUsedAt: 0, readyAt: 0, doc: { _id: 'a', name: 'a', enabled: true, quota: null, capabilities: {}, concurrency: {} } };
+  pool.entries.set('a', entry);
+  const mins = (iso) => Math.round((Date.parse(iso) - Date.now()) / 60000);
+
+  // Chặn theo vùng: nghỉ ngắn, kể cả khi acc không còn credit top-up.
+  pool.limitCapability('a', 'video', { kind: 'blocked', message: "Video generation isn't available for this account in its country or region. It's a lasting restriction." });
+  assert.equal(mins(entry.doc.capability_limits.video.until), 15);
+  assert.equal(entry.doc.capability_limits.video.soft, true);
+
+  // Chặn vì account/gói không được dùng capability: vẫn 24 giờ.
+  pool.limitCapability('a', 'image', { kind: 'blocked', message: 'Image generation is not enabled for your plan.' });
+  assert.equal(mins(entry.doc.capability_limits.image.until), 24 * 60);
+
+  // Hạn mức tuần vẫn giữ mốc quota reset dù lời nhắc có chữ region.
+  const until = new Date(Date.now() + 72 * 3600e3).toISOString();
+  pool.limitCapability('a', 'chat', { kind: 'cap', message: 'Weekly allowance used up in your region.', until });
+  assert.equal(entry.doc.capability_limits.chat.until, until);
+  pool.stop?.();
+});
