@@ -1570,27 +1570,33 @@ test('a proxy that closes the CONNECT on 3 health checks in a row is turned off'
   let mode = 'ok';
   const { createProxyPool } = isolated('src/services/proxyPool.js', {
     '../models': { Setting: { findOne: () => ({ lean: async () => null }), findOneAndUpdate: async () => ({}) } },
-    axios: { get: async () => {
-      if (mode === 'closed') throw new Error('Proxy connection ended before receiving CONNECT response');
+    axios: { get: async (url, opts) => {
+      const host = opts.httpsAgent?.host;
+      if (mode === 'closed' || (mode === 'closed1' && host === '10.0.0.1')) throw new Error('Proxy connection ended before receiving CONNECT response');
       if (mode === 'timeout') throw Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' });
       return { status: 200 };
     } },
-    'https-proxy-agent': { HttpsProxyAgent: class {} }
+    'https-proxy-agent': { HttpsProxyAgent: class { constructor(p) { this.host = new URL(p).hostname; } } }
   }, '', { AbortSignal });
   const pool = createProxyPool({ settingKey: 't', description: 't', name: 'test' });
-  const [a] = await pool.save('10.0.0.1:8080:u:p');
-  mode = 'closed';
+  // KEEP_ALIVE_MIN: a busy proxy is only turned off while enough others stay alive.
+  const [a] = await pool.save('10.0.0.1:8080:u:p\n10.0.0.2:8080:u:p\n10.0.0.3:8080:u:p\n10.0.0.4:8080:u:p');
+  mode = 'closed1';
   await pool.checkAll();
   await pool.checkAll();
-  assert.equal(pool.pick(), a); // twice may be a full proxy
+  assert.ok(pool.list().includes(a) && pool.status().find((s) => s.proxy.startsWith('10.0.0.1')).alive !== false, 'hai lan chua tat: co the chi dang day');
   mode = 'ok';
   await pool.checkAll(); // a passing check resets the count
+  mode = 'closed1';
+  await pool.checkAll();
+  await pool.checkAll();
+  assert.ok(pool.status().find((s) => s.proxy.startsWith('10.0.0.1')).alive !== false);
+  await pool.checkAll();
+  assert.equal(pool.status().find((s) => s.proxy.startsWith('10.0.0.1')).alive, false); // lan thu ba: tat
+  // Khi ca pool deu dong tunnel (qua tai) thi KHONG tat het, de khoi roi ve ket noi truc tiep
   mode = 'closed';
-  await pool.checkAll();
-  await pool.checkAll();
-  assert.equal(pool.pick(), a);
-  await pool.checkAll();
-  assert.equal(pool.pick(), null); // third in a row: dead
+  for (let i = 0; i < 5; i++) await pool.checkAll();
+  assert.ok(pool.hasUsable(), 'van con proxy dung duoc');
   pool.stop();
 
   const p2 = createProxyPool({ settingKey: 't2', description: 't', name: 'test' });

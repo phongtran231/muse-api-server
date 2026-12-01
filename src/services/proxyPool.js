@@ -40,6 +40,11 @@ const DISABLE_MS = 5 * 60 * 1000;
 const FAILURES_TO_DISABLE = 3;
 const FAILURE_WINDOW_MS = 10 * 60 * 1000;
 const CHECKS_TO_DISABLE = 3; // health checks in a row that had the tunnel closed
+// Under load a healthy proxy also closes new tunnels, so turning those off (or removing
+// them) must never shrink the pool to the point where connections fall back to a direct
+// egress: the upstream then 429s the server IP and pauses every new connection
+// (seen on muse3 2026-12-01: 10 proxies -> 2 alive -> HTTP 429 for ~10 min).
+const KEEP_ALIVE_MIN = 3;
 const REMOVE_DEAD_AFTER_MS = 30 * 60 * 1000; // dead that long (every check failed): removed from the list
 
 /**
@@ -183,12 +188,14 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
       // busy but dead (expired short-term proxies often drop CONNECT instead of a 407).
       const closed = !isProxyDead(err) && err.code !== 'ERR_CANCELED' && isProxyFailure(err);
       const closedChecks = closed ? (prev.closed_checks || 0) + 1 : 0;
+      // A busy proxy is only turned off while the pool keeps KEEP_ALIVE_MIN others.
+      const spare = proxies.filter((p) => p !== proxy && isAlive(p)).length >= KEEP_ALIVE_MIN;
       // 407 or a closed tunnel proves the proxy itself answered; only those start the
       // removal clock (timeouts and network errors keep it where it was).
       const rejected = /\b407\b/.test(error);
       const deadSince = rejected || closed ? prev.dead_since || Date.now() : prev.dead_since || null;
       health.set(proxy, { ...prev, checked_at: new Date().toISOString(), error, closed_checks: closedChecks, dead_since: deadSince, dead_reason: rejected ? '407' : closed ? 'closed' : prev.dead_reason || null });
-      if (isProxyDead(err) || closedChecks >= CHECKS_TO_DISABLE) disable(proxy, error, { immediate: true });
+      if (isProxyDead(err) || (closedChecks >= CHECKS_TO_DISABLE && spare)) disable(proxy, error, { immediate: true });
     }
   }
 
@@ -202,7 +209,10 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
     const dead = proxies.filter((p) => {
       const h = health.get(p);
       if (!h?.dead_since || now - h.dead_since < REMOVE_DEAD_AFTER_MS) return false;
-      return h.dead_reason === '407' || (h.dead_reason === 'closed' && someAlive);
+      // A closed tunnel can just mean "busy": only drop those while the pool stays big
+      // enough, so a load spike never empties it. 407 (wrong / expired auth) always goes.
+      if (h.dead_reason === '407') return true;
+      return h.dead_reason === 'closed' && someAlive && proxies.length > KEEP_ALIVE_MIN;
     });
     if (!dead.length) return 0;
     await Setting.updateOne(
