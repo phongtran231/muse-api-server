@@ -366,6 +366,46 @@ router.get('/api/overview', async (req, res, next) => {
  * account can finish per hour x the measured success rate, divided by the jobs that
  * came in over the last hour. Below 1 the queue can only grow.
  */
+/**
+ * Lifts capability pauses across every node of the deployment. Default: only the
+ * ones the upstream handed out over a country/region refusal, which is what a bad
+ * wake proxy produces by the thousand. ?region=0 lifts every pause of the capability.
+ */
+router.post('/api/capability-limits/clear', async (req, res, next) => {
+  try {
+    const capability = String(req.body?.capability || req.query.capability || 'video');
+    const region = String(req.body?.region ?? req.query.region ?? '1') !== '0';
+    const local = await pool.clearCapabilityLimits({ capability, region });
+    if (req.query.local === '1') return res.json({ object: 'capability_limits_cleared_node', ...local });
+
+    const urls = Object.entries(config.pool.groupUrls).filter(([group]) => group !== config.pool.group);
+    const others = await Promise.all(urls.map(async ([group, url]) => {
+      try {
+        const r = await axios.post(`${url}/admin/api/capability-limits/clear?local=1`, { capability, region }, {
+          headers: { 'x-admin-key': config.security.adminApiKey },
+          timeout: 30000,
+          validateStatus: () => true
+        });
+        if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+        return r.data;
+      } catch (err) {
+        log.warn({ group, err: err.message }, 'Clearing capability limits on another node failed');
+        return { node: `group:${group || '(default)'}`, group, error: sanitize(err.message).slice(0, 120) };
+      }
+    }));
+    const nodes = [local, ...others];
+    res.json({
+      object: 'capability_limits_cleared',
+      capability,
+      region_only: region,
+      cleared: nodes.reduce((n, x) => n + (x.cleared || 0), 0),
+      nodes
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/api/capacity', async (req, res, next) => {
   try {
     const local = pool.capacity();

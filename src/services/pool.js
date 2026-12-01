@@ -326,7 +326,9 @@ class AccountPool extends EventEmitter {
     // A region refusal rests for a day, unless that would starve the pool.
     const wouldStarve = region && this._usableAfter(entry, capability) < MIN_USABLE_AFTER_BENCH;
     const soft = !until && ((region && wouldStarve) || (kind === 'cap' && this._hasTopupLeft(entry)));
-    const limit = { kind, soft: soft || undefined, until: new Date(until || Date.now() + (soft ? SOFT_CAP_MS : CAPABILITY_LIMIT_MS)).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
+    // `region` is stored on its own: the message is cut to 300 chars, and the model
+    // often says why only near the end, so the phrase is not reliably searchable.
+    const limit = { kind, soft: soft || undefined, region: region || undefined, until: new Date(until || Date.now() + (soft ? SOFT_CAP_MS : CAPABILITY_LIMIT_MS)).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
     entry.doc.capability_limits = { ...(entry.doc.capability_limits || {}), [capability]: limit };
     Account.updateOne({ _id: accountId }, { $set: { [`capability_limits.${capability}`]: limit } }).catch((err) => log.warn({ account: accountId, err: err.message }, 'Failed to persist capability limit'));
     log.warn({ account: accountId, name: entry.doc.name, capability, kind, soft, region, topup: entry.doc.quota?.topup_balance ?? null, until: limit.until },
@@ -522,6 +524,33 @@ class AccountPool extends EventEmitter {
       free += Math.max(0, this.limitFor(entry, capability) - entry.active[capability]);
     }
     return free;
+  }
+
+  /**
+   * Lifts capability pauses on this node's accounts, in memory AND in the database.
+   * A bad wake proxy benches thousands of accounts for a day over a refusal that is
+   * not their fault; syncFromDb never re-reads capability_limits, so clearing the
+   * field in Mongo alone leaves the running node unchanged (a restart was the only
+   * way). `region: true` keeps real caps ('cap' with an exhausted top-up) in place.
+   */
+  async clearCapabilityLimits({ capability = 'video', region = true } = {}) {
+    const ids = [];
+    for (const entry of this.entries.values()) {
+      const limit = entry.doc.capability_limits?.[capability];
+      if (!limit) continue;
+      // Older limits predate the stored flag; fall back to the (truncated) message.
+      const isRegion = limit.region === true || limit.kind === 'blocked' || REGION_RE.test(String(limit.message || ''));
+      if (region && !isRegion) continue;
+      const next = { ...entry.doc.capability_limits };
+      delete next[capability];
+      entry.doc.capability_limits = next;
+      ids.push(entry.doc._id);
+    }
+    if (ids.length) {
+      await Account.updateMany({ _id: { $in: ids } }, { $unset: { [`capability_limits.${capability}`]: '' } });
+      log.warn({ node: config.server.nodeId, capability, cleared: ids.length, region }, 'Capability pauses lifted');
+    }
+    return { node: config.server.nodeId, group: config.pool.group, capability, region_only: region, cleared: ids.length };
   }
 
   /**
