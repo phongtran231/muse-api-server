@@ -584,7 +584,28 @@ router.post('/api/accounts/import', async (req, res, next) => {
 
 router.get('/api/accounts/import', async (req, res, next) => {
   try {
-    res.json({ enabled: accountImport.isEnabled(), data: accountImport.isEnabled() ? await accountImport.listBatches() : [] });
+    res.json({
+      enabled: accountImport.isEnabled(),
+      queue: await accountImport.queueState(),
+      data: accountImport.isEnabled() ? await accountImport.listBatches() : []
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Hold / release every queued import item (the flag lives in Redis).
+router.post('/api/accounts/import/pause', async (req, res, next) => {
+  try {
+    res.json(await accountImport.pauseQueue());
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/api/accounts/import/resume', async (req, res, next) => {
+  try {
+    res.json(await accountImport.resumeQueue());
   } catch (err) {
     next(err);
   }

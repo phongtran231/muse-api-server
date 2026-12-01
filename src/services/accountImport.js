@@ -602,10 +602,40 @@ async function cancelBatch(batchId) {
   return getBatch(batchId);
 }
 
+/**
+ * Holds every queued import item where it is. BullMQ stores the paused flag in
+ * Redis, so it outlives a restart and covers every node sharing this queue; an
+ * item already running finishes. Queueing a new batch stays allowed — the items
+ * simply wait until resume.
+ */
+async function pauseQueue() {
+  assertEnabled();
+  await queue.pause();
+  log.warn('Account import queue paused');
+  return queueState();
+}
+
+async function resumeQueue() {
+  assertEnabled();
+  await queue.resume();
+  log.info('Account import queue resumed');
+  return queueState();
+}
+
+/** Paused flag plus what is waiting, for the dashboard. */
+async function queueState() {
+  if (!isEnabled()) return { enabled: false, paused: false, waiting: 0, active: 0 };
+  const [paused, waiting, active] = await Promise.all([queue.isPaused(), queue.getWaitingCount(), queue.getActiveCount()]);
+  return { enabled: true, paused, waiting, active };
+}
+
 module.exports = {
   startAccountImport,
   stopAccountImport,
   isEnabled,
+  pauseQueue,
+  resumeQueue,
+  queueState,
   createBatch,
   getBatch,
   listBatches,

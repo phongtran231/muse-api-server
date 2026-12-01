@@ -1211,6 +1211,7 @@ async function loadBulkImportHistory() {
     const res = await api('/accounts/import');
     document.getElementById('bulkImportDisabled').style.display = res.enabled ? 'none' : 'block';
     document.getElementById('btnSubmitBulkImport').disabled = !res.enabled;
+    renderImportQueueState(res.queue);
     if (!res.data?.length) {
       box.innerHTML = '';
       return;
@@ -1226,6 +1227,34 @@ async function loadBulkImportHistory() {
     box.textContent = err.message;
   }
 }
+
+/** Paused flag + what is waiting, with the pause/resume button next to it. */
+function renderImportQueueState(queue) {
+  const box = document.getElementById('bulkQueueState');
+  const btn = document.getElementById('btnToggleImportQueue');
+  if (!box || !btn) return;
+  if (!queue?.enabled) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'flex';
+  box.dataset.paused = queue.paused ? '1' : '0';
+  document.getElementById('bulkQueueText').textContent =
+    `${queue.paused ? 'Queue PAUSED' : 'Queue running'} · ${queue.waiting} waiting · ${queue.active} running`;
+  btn.textContent = queue.paused ? 'Resume import' : 'Pause import';
+  btn.disabled = false;
+}
+
+document.getElementById('btnToggleImportQueue')?.addEventListener('click', async (e) => {
+  const paused = document.getElementById('bulkQueueState').dataset.paused === '1';
+  e.target.disabled = true;
+  try {
+    renderImportQueueState(await api(`/accounts/import/${paused ? 'resume' : 'pause'}`, { method: 'POST' }));
+  } catch (err) {
+    showToast(err.message, 'error');
+    e.target.disabled = false;
+  }
+});
 
 window.openBulkImportBatch = function(id) {
   bulkImportBatchId = id;
