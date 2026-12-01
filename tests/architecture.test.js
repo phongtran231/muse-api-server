@@ -1885,6 +1885,82 @@ test('pool.capacity reports this node\'s free video slots and why the rest canno
   pool.stop?.();
 });
 
+test('a country/region refusal sets the account aside for a day, unless the pool would starve', () => {
+  const saved = [];
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async (f, u) => { saved.push({ id: f._id, set: u.$set }); return {}; } }, Job: {}, Setting: {} },
+    './proxyPool': { job: { hasUsable: () => false }, pick: () => null, list: () => [] },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true }), setProxyPoolPicker: () => {}, resolveProxy: (p) => p || null, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': { MuseClient: class {}, fetchWssFromCookie: async () => ({}) }
+  }, '', { AbortSignal });
+  const pool = new mod.AccountPool();
+  const add = (id) => {
+    pool.entries.set(id, { id, removed: false, status: 'online', cooldownUntil: 0, active: { chat: 0, image: 0, video: 0 }, failures: 0, recentUses: { chat: [], image: [], video: [] }, lastUsedAt: 0, readyAt: 0, doc: { _id: id, name: id, enabled: true, quota: null, capabilities: {}, concurrency: {} } });
+    return pool.entries.get(id);
+  };
+  const mins = (iso) => Math.round((Date.parse(iso) - Date.now()) / 60000);
+  const region = "Video generation isn't available for this account in its country or region. It's a lasting restriction.";
+
+  // Pool rộng: nghỉ cả ngày, để job khỏi rơi vào acc đang bị chặn
+  for (let i = 0; i < 40; i++) add('a' + i);
+  const first = pool.entries.get('a0');
+  pool.limitCapability('a0', 'video', { kind: 'blocked', message: region });
+  assert.equal(mins(first.doc.capability_limits.video.until), 24 * 60);
+  assert.equal(first.doc.capability_limits.video.soft, undefined);
+
+  // Khi pool gần cạn thì chỉ nghỉ 15 phút, không để trống pool như sự cố 2026-12-01
+  for (let i = 1; i < 25; i++) pool.limitCapability('a' + i, 'video', { kind: 'blocked', message: region });
+  const last = pool.entries.get('a24');
+  assert.equal(mins(last.doc.capability_limits.video.until), 15);
+  assert.equal(last.doc.capability_limits.video.soft, true);
+  assert.ok(pool.availableSlots('video') >= 15, 'pool van con acc dung duoc');
+
+  // Chặn vì gói/khả năng (không phải vùng) vẫn 24 giờ kể cả khi pool hẹp
+  pool.limitCapability('a30', 'image', { kind: 'blocked', message: 'Image generation is not enabled for your plan.' });
+  assert.equal(mins(pool.entries.get('a30').doc.capability_limits.image.until), 24 * 60);
+  pool.stop?.();
+});
+
+test('pool.capacity reports this node\'s free video slots and why the rest cannot take a job', () => {
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async () => ({}) }, Job: {}, Setting: {} },
+    './proxyPool': { job: { hasUsable: () => false }, pick: () => null, list: () => [] },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true }), setProxyPoolPicker: () => {}, resolveProxy: (p) => p || null, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': { MuseClient: class {}, fetchWssFromCookie: async () => ({}) }
+  }, '', { AbortSignal });
+  const pool = new mod.AccountPool();
+  const now = Date.now();
+  const add = (id, over = {}) => pool.entries.set(id, {
+    id, removed: false, status: 'online', cooldownUntil: 0, sleeping: false,
+    active: { chat: 0, image: 0, video: 0 }, failures: 0, recentUses: { chat: [], image: [], video: [] }, lastUsedAt: 0, readyAt: 0,
+    ...over,
+    doc: { _id: id, name: id, enabled: true, quota: null, capabilities: {}, concurrency: {}, ...(over.doc || {}) }
+  });
+
+  add('free1');
+  add('free2', { sleeping: true });                                     // ngủ vẫn là slot dùng được
+  add('busy', { active: { chat: 0, image: 0, video: 1 } });              // đang chạy video
+  add('paused', { doc: { capability_limits: { video: { until: new Date(now + 60e3).toISOString() } } } });
+  add('nocredit', { doc: { quota: { usage_percent: 100, topup_balance: 0, topup_status: 'exhausted' } } });
+  add('cooling', { cooldownUntil: now + 60e3 });
+  add('dead', { status: 'expired' });
+  add('novideo', { doc: { capabilities: { video: false } } });
+  add('off', { doc: { enabled: false } });
+
+  const c = pool.capacity(now);
+  assert.equal(c.loaded, 9);
+  assert.equal(c.disabled, 1);
+  const v = c.per_capability.video;
+  assert.equal(v.usable_accounts, 2); // free1 + free2 ('busy' đã dùng hết slot của nó)
+  assert.equal(v.available, 2);
+  assert.equal(v.active, 1);
+  assert.equal(v.sleeping, 1);
+  assert.equal(JSON.stringify(v.blocked), JSON.stringify({ capability_paused: 1, quota_exhausted: 1, cooldown: 1, expired: 1, capability_off: 1 }));
+  // Cùng lúc đó chat vẫn rảnh trên các acc chỉ bị tạm dừng video.
+  assert.ok(c.per_capability.chat.usable_accounts > v.usable_accounts);
+  pool.stop?.();
+});
+
 test('a country/region refusal pauses the account 15 min, not a day', () => {
   const saved = [];
   const mod = isolated('src/services/pool.js', {
