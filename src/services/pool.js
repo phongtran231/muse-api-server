@@ -130,6 +130,19 @@ function wakeProxy(doc) {
 }
 
 /**
+ * The proxy an earlier renewal pinned to this entry, but only while the pool still
+ * offers it. A proxy taken out of the pool (dead, expired, swapped for another
+ * country) used to stay pinned for good: reportFailure ignores a proxy it no longer
+ * knows, so the entry never dropped it and every wake kept timing out on it.
+ */
+function pinnedProxy(entry) {
+  const proxy = entry.renewedProxy;
+  if (proxy === undefined) return undefined;
+  if (!proxy || (entry.doc?.proxy && entry.doc.proxy !== 'pool')) return proxy;
+  return proxyPool.list().includes(proxy) ? proxy : undefined;
+}
+
+/**
  * Egress of job WebSockets: direct from the server IP unless a job proxy is
  * usable (then every connection picks a random proxy: not tracked). A pool whose
  * proxies are all off still means direct, so the 429 pause must apply.
@@ -949,7 +962,8 @@ class AccountPool extends EventEmitter {
     // One proxy per connection: with proxy "pool" a random pool entry is picked here
     // for the muse.ai HTTP calls (token renewal / wake); the WebSocket always goes direct.
     // A renewal that ran just before (watchdog / keep-alive) already picked one: reuse it.
-    const proxy = entry.renewedProxy !== undefined ? entry.renewedProxy : wakeProxy(entry.doc);
+    const pinned = pinnedProxy(entry);
+    const proxy = pinned !== undefined ? pinned : wakeProxy(entry.doc);
     entry.renewedProxy = undefined;
     const renewOptions = wake ? { wake: true, proxy } : { proxy };
     let credential = entry.doc.credential;
