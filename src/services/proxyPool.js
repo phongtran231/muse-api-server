@@ -126,6 +126,11 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
     return proxies.some(isAlive);
   }
 
+  /** How many proxies can be picked right now (0 means a direct egress). */
+  function aliveCount() {
+    return proxies.filter(isAlive).length;
+  }
+
   function pick() {
     const alive = proxies.filter(isAlive);
     if (!alive.length) return null;
@@ -397,7 +402,7 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
     });
   }
 
-  return { load, save, add, refresh, purgeExpired, purgeDead, list, status, pick, hasUsable, parse, checkAll, stop, reportFailure };
+  return { load, save, add, refresh, purgeExpired, purgeDead, list, status, pick, hasUsable, aliveCount, parse, checkAll, stop, reportFailure };
 }
 
 const wakePool = createProxyPool({

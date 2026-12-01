@@ -247,6 +247,11 @@ const config = Object.freeze({
   jobs: Object.freeze({
     maxPendingGlobal: int('QUEUE_MAX_PENDING', 2000, { min: 1, max: 10000000 }),
     maxAttempts: int('JOB_MAX_ATTEMPTS', 2, { min: 1, max: 10 }),
+    // Job WebSockets a single job proxy may carry. Accounts alone decide how many jobs
+    // could run, so without this a gateway oversubscribes a shrunken proxy pool and the
+    // jobs time out instead of failing fast (muse3 2026-12-01: 159 jobs over 3 proxies,
+    // 132 timeouts in 15 min). No cap when the pool is empty (egress is direct).
+    perProxy: int('JOBS_PER_PROXY', 30, { min: 1, max: 1000 }),
     pollIntervalMs: int('DISPATCHER_POLL_MS', 1000, { min: 100, max: 60000 }),
     heartbeatStaleMs: int('JOB_HEARTBEAT_STALE_MS', 90000, { min: 10000, max: 3600000 }),
     syncWaitMaxMs: int('SYNC_WAIT_MAX_MS', 150000, { min: 1000, max: 900000 }),

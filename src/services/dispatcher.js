@@ -29,6 +29,7 @@ const config = require('../config');
 const { logger, sanitize } = require('../logger');
 const { Job, TERMINAL_STATUSES } = require('../models');
 const { pool, detectAccountLimit, detectUpstreamOverload, isWeeklyCap } = require('./pool');
+const proxyPool = require('./proxyPool');
 const storage = require('./storage');
 const media = require('./media');
 const usage = require('./usage');
@@ -51,6 +52,13 @@ const ACQUIRE_WAIT_MS = 5000;
 const MAX_TRANSPORT_RETRIES = 3;
 // Typical generation durations used for the progress estimate curve.
 const EXPECTED_DURATION_MS = { image: 45000, video: 150000 };
+
+function proxyCap(type, free, running) {
+  if (type === 'chat') return free;
+  const alive = proxyPool.job.aliveCount();
+  if (!proxyPool.job.list().length || !alive) return free;
+  return Math.min(free, Math.max(0, alive * config.jobs.perProxy - running));
+}
 
 class Dispatcher extends EventEmitter {
   constructor() {
@@ -269,12 +277,22 @@ class Dispatcher extends EventEmitter {
   // Scheduling
   // ---------------------------------------------------------------------------
 
+  /**
+   * Accounts say how many jobs COULD run; the job proxies say how many actually can.
+   * Oversubscribing a shrunken pool shows up as timeouts rather than fast failures
+   * (muse3 2026-12-01: 159 video jobs over 3 usable proxies, 132 timeouts in 15 min),
+   * so media types are capped at JOBS_PER_PROXY per usable proxy. An empty pool means
+   * the egress is direct and there is nothing to cap.
+   */
   async _tick() {
     if (this.ticking || this.stopping) return;
     this.ticking = true;
     try {
       for (const type of JOB_TYPES) {
         let free = pool.availableSlots(type) - this.acquiring[type];
+        let running = this.acquiring[type];
+        for (const ctx of this.running.values()) if (ctx.job.type === type) running += 1;
+        free = proxyCap(type, free, running);
         while (free > 0 && !this.stopping) {
           const job = await this._claim(type);
           if (!job) break;
@@ -691,4 +709,5 @@ async function withTimeout(promise, ms, message, controller) {
 
 const dispatcher = new Dispatcher();
 
-module.exports = { dispatcher, Dispatcher };
+module.exports = {
+  proxyCap, dispatcher, Dispatcher };
