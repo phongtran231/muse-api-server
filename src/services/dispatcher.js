@@ -57,7 +57,12 @@ function proxyCap(type, free, running) {
   if (type === 'chat') return free;
   const alive = proxyPool.job.aliveCount();
   if (!proxyPool.job.list().length || !alive) return free;
-  return Math.min(free, Math.max(0, alive * config.jobs.perProxy - running));
+  // The pool is shared by every node of the deployment, so each node may only take its
+  // share of it (ACCOUNT_GROUPS lists them); otherwise three nodes open three times the
+  // intended number of connections through the same proxies.
+  const nodes = Math.max(1, config.pool.groups?.length || 1);
+  const perNode = Math.max(1, Math.floor((alive * config.jobs.perProxy) / nodes));
+  return Math.min(free, Math.max(0, perNode - running));
 }
 
 class Dispatcher extends EventEmitter {

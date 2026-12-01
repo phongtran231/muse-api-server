@@ -1917,20 +1917,25 @@ test('a country/region refusal pauses the account 15 min, not a day', () => {
 test('media jobs are capped by the job proxies that are usable right now', () => {
   let alive = 3;
   let pool = 8;
+  let nodes = ['', 'n2', 'n3'];
   const { proxyCap } = isolated('src/services/dispatcher.js', {
-    '../config': { ...config, jobs: { ...config.jobs, perProxy: 30 } },
+    '../config': { ...config, jobs: { ...config.jobs, perProxy: 30 }, get pool() { return { ...config.pool, groups: nodes }; } },
     './proxyPool': { job: { aliveCount: () => alive, list: () => Array(pool).fill('p'), hasUsable: () => alive > 0 }, pick: () => null, list: () => [] },
     './pool': { pool: {}, detectAccountLimit: () => null, detectUpstreamOverload: () => false, isWeeklyCap: () => false },
     './storage': {}, './webhooks': {}, './chat': {}
   }, '', { AbortSignal });
 
-  // 3 proxy sống x 30 = 90 luồng, dù account cho phép 600
-  assert.equal(proxyCap('video', 600, 0), 90);
-  assert.equal(proxyCap('video', 600, 80), 10); // đang chạy 80 -> còn 10
-  assert.equal(proxyCap('video', 600, 95), 0); // đã vượt -> không nhận thêm
-  assert.equal(proxyCap('video', 40, 0), 40); // account ít hơn thì account quyết
+  // 3 proxy sống x 30 = 90 luồng cho CẢ deployment, chia cho 3 node -> 30 mỗi node
+  assert.equal(proxyCap('video', 600, 0), 30);
+  assert.equal(proxyCap('video', 600, 25), 5);
+  assert.equal(proxyCap('video', 600, 40), 0); // node đã vượt phần của nó
+  assert.equal(proxyCap('video', 20, 0), 20); // account ít hơn thì account quyết
   alive = 8;
-  assert.equal(proxyCap('video', 600, 0), 240); // proxy hồi lại -> mở thêm
+  assert.equal(proxyCap('video', 600, 0), 80); // proxy hồi lại -> mở thêm
+  nodes = null; // 1 node duy nhất: dùng cả pool
+  assert.equal(proxyCap('video', 600, 0), 240);
+  nodes = ['', 'n2', 'n3'];
+  alive = 3;
   assert.equal(proxyCap('chat', 600, 0), 600); // chat không đi qua proxy job
   alive = 0;
   assert.equal(proxyCap('video', 600, 0), 600); // không proxy nào sống: đi trực tiếp
