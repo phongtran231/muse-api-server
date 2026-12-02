@@ -295,6 +295,21 @@ class AccountPool extends EventEmitter {
     return !entry.removed && entry.doc.enabled && entry.doc.capabilities?.[capability] !== false && !this._isCapabilityLimited(entry, capability, now);
   }
 
+  /**
+   * True while the account is still resting after its previous job of this capability.
+   * A resting account keeps supporting the capability and only reports no free slot,
+   * so a job waits for it (treating it as unsupported would reject the job instead).
+   */
+  _isResting(entry, capability, now = Date.now()) {
+    return (entry.restingUntil?.[capability] || 0) > now;
+  }
+
+  /** Slots this account can take right now (0 while it rests). */
+  _freeSlots(entry, capability, now = Date.now()) {
+    if (this._isResting(entry, capability, now)) return 0;
+    return Math.max(0, this.limitFor(entry, capability) - entry.active[capability]);
+  }
+
   /** Paused for this capability after a cap / access refusal (see limitCapability). */
   _isCapabilityLimited(entry, capability, now = Date.now()) {
     const until = Date.parse(entry.doc.capability_limits?.[capability]?.until || '') || 0;
@@ -341,12 +356,13 @@ class AccountPool extends EventEmitter {
     const soft = !until && ((region && wouldStarve) || (kind === 'cap' && this._hasTopupLeft(entry)));
     // `region` is stored on its own: the message is cut to 300 chars, and the model
     // often says why only near the end, so the phrase is not reliably searchable.
-    const limit = { kind, soft: soft || undefined, region: region || undefined, until: new Date(until || Date.now() + (soft ? SOFT_CAP_MS : CAPABILITY_LIMIT_MS)).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
+    const pauseMs = soft ? SOFT_CAP_MS : region ? config.pool.regionPauseMs : CAPABILITY_LIMIT_MS;
+    const limit = { kind, soft: soft || undefined, region: region || undefined, until: new Date(until || Date.now() + pauseMs).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
     entry.doc.capability_limits = { ...(entry.doc.capability_limits || {}), [capability]: limit };
     Account.updateOne({ _id: accountId }, { $set: { [`capability_limits.${capability}`]: limit } }).catch((err) => log.warn({ account: accountId, err: err.message }, 'Failed to persist capability limit'));
     log.warn({ account: accountId, name: entry.doc.name, capability, kind, soft, region, topup: entry.doc.quota?.topup_balance ?? null, until: limit.until },
       region
-        ? `The upstream refused ${capability} for this account's country or region; ${soft ? `pausing only ${SOFT_CAP_MS / 60000} min to keep the pool from starving` : 'set aside for a day'} (until ${limit.until})`
+        ? `The upstream refused ${capability} for this account's country or region; resting ${Math.round(pauseMs / 60000)} min (until ${limit.until})`
         : soft
           ? `Account says it hit its ${capability} limit but still has top-up credits; pausing only ${SOFT_CAP_MS / 60000} min (until ${limit.until})`
           : `Account ${kind === 'cap' ? 'reached its limit' : 'is blocked'} for ${capability}; no ${capability} jobs until ${limit.until}`);
@@ -487,7 +503,7 @@ class AccountPool extends EventEmitter {
       // Accounts being warmed up wait out their delay (a conversation keeps its account).
       if (!preferredAccountId && this._isWarming(entry, now)) continue;
       const limit = this.limitFor(entry, capability);
-      if (entry.active[capability] >= limit) continue;
+      if (!this._freeSlots(entry, capability, now)) continue;
       // Live accounts (connected, awake, warmed up) first; a cold one is only used
       // when no live account has a free slot. Within a tier: least loaded, then
       // fewest uses in the last 24h, then least recently used. Cold accounts are
@@ -534,7 +550,7 @@ class AccountPool extends EventEmitter {
     let free = 0;
     for (const entry of this.entries.values()) {
       if (!this._supports(entry, capability) || !this._isHealthy(entry, now)) continue;
-      free += Math.max(0, this.limitFor(entry, capability) - entry.active[capability]);
+      free += this._freeSlots(entry, capability, now);
     }
     return free;
   }
@@ -575,7 +591,7 @@ class AccountPool extends EventEmitter {
   capacity(now = Date.now()) {
     const out = { node: config.server.nodeId, group: config.pool.group, loaded: 0, disabled: 0, per_capability: {} };
     const caps = ['chat', 'image', 'video'];
-    const blank = () => ({ active: 0, available: 0, limit: 0, usable_accounts: 0, sleeping: 0, blocked: { capability_paused: 0, quota_exhausted: 0, cooldown: 0, expired: 0, capability_off: 0 } });
+    const blank = () => ({ active: 0, available: 0, limit: 0, usable_accounts: 0, sleeping: 0, blocked: { capability_paused: 0, quota_exhausted: 0, cooldown: 0, expired: 0, capability_off: 0, resting: 0 } });
     for (const cap of caps) out.per_capability[cap] = blank();
     for (const entry of this.entries.values()) {
       if (entry.removed) continue;
@@ -597,6 +613,7 @@ class AccountPool extends EventEmitter {
         if (entry.status === 'expired') { c.blocked.expired += 1; continue; }
         if (entry.cooldownUntil > now) { c.blocked.cooldown += 1; continue; }
         if (this._isQuotaBlocked(entry, now)) { c.blocked.quota_exhausted += 1; continue; }
+        if (this._isResting(entry, cap, now)) { c.blocked.resting += 1; continue; }
         const free = Math.max(0, limit - entry.active[cap]);
         c.available += free;
         if (free > 0) c.usable_accounts += 1;
@@ -609,7 +626,7 @@ class AccountPool extends EventEmitter {
   availableAccountIds(capability) {
     const now = Date.now();
     return [...this.entries.values()]
-      .filter((entry) => this._supports(entry, capability) && this._isHealthy(entry, now) && entry.active[capability] < this.limitFor(entry, capability))
+      .filter((entry) => this._supports(entry, capability) && this._isHealthy(entry, now) && this._freeSlots(entry, capability, now) > 0)
       .map((entry) => entry.id);
   }
 
@@ -766,6 +783,17 @@ class AccountPool extends EventEmitter {
 
   _releaseSlot(entry, capability) {
     entry.active[capability] = Math.max(0, entry.active[capability] - 1);
+    // Pace the account: it may take its next job of this capability only after a rest.
+    const rest = capability === 'chat' ? 0 : config.pool.videoRestMs;
+    if (rest) {
+      entry.restingUntil = entry.restingUntil || {};
+      entry.restingUntil[capability] = Date.now() + rest;
+      const wake = setTimeout(() => {
+        this._drain(capability);
+        this.emit('slot-released', capability);
+      }, rest + 50);
+      wake.unref?.();
+    }
     setImmediate(() => {
       this._drain(capability);
       this.emit('slot-released', capability);

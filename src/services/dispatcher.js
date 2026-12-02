@@ -76,6 +76,7 @@ class Dispatcher extends EventEmitter {
     this.timers = [];
     this.started = false;
     this.stopping = false;
+    this.draining = false;
     this.ticking = false;
     this.rekick = false;
     this.pendingCount = 0;
@@ -98,6 +99,25 @@ class Dispatcher extends EventEmitter {
     this._sweep().catch(() => {});
     this.kick();
     log.info('Job dispatcher started');
+  }
+
+  /**
+   * Drain mode: the node finishes the jobs it is running but claims no new ones,
+   * so a deploy can replace it without interrupting work. Unlike stop() this is
+   * reversible and leaves the HTTP API serving; the flag lives in memory only, so
+   * a replaced container starts claiming again on its own.
+   */
+  setDraining(on) {
+    this.draining = Boolean(on);
+    log.warn({ node: this.nodeId, running: this.running.size }, this.draining ? 'Dispatcher draining: no new jobs will be claimed' : 'Dispatcher resumed');
+    if (!this.draining) this.kick();
+    return this.drainStatus();
+  }
+
+  drainStatus() {
+    const running = { image: 0, video: 0 };
+    for (const ctx of this.running.values()) running[ctx.job.type] += 1;
+    return { node_id: this.nodeId, draining: Boolean(this.draining), running: this.running.size, per_type: running };
   }
 
   setMaxPendingGlobal(value) {
@@ -129,7 +149,7 @@ class Dispatcher extends EventEmitter {
 
   /** Requests a scheduling pass as soon as possible (coalesced). */
   kick() {
-    if (!this.started || this.stopping) return;
+    if (!this.started || this.stopping || this.draining) return;
     if (this.ticking) {
       this.rekick = true;
       return;
@@ -290,7 +310,7 @@ class Dispatcher extends EventEmitter {
    * the egress is direct and there is nothing to cap.
    */
   async _tick() {
-    if (this.ticking || this.stopping) return;
+    if (this.ticking || this.stopping || this.draining) return;
     this.ticking = true;
     try {
       for (const type of JOB_TYPES) {
@@ -701,7 +721,7 @@ class Dispatcher extends EventEmitter {
   stats() {
     const running = { image: 0, video: 0 };
     for (const ctx of this.running.values()) running[ctx.job.type] += 1;
-    return { node_id: this.nodeId, running, pending_global: this.pendingCount, stopping: this.stopping };
+    return { node_id: this.nodeId, running, pending_global: this.pendingCount, stopping: this.stopping, draining: Boolean(this.draining) };
   }
 }
 

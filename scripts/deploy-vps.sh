@@ -36,7 +36,41 @@ done
 # down, so a multi-node host keeps serving (nginx skips the node being replaced).
 API_SERVICES=$(docker compose config --services | grep -E '^api[0-9]*$' | tr '\n' ' ')
 
+# Blue/green per node: before a node is replaced it is drained (keeps serving HTTP
+# and finishes its running jobs, claims no new ones). Only once it is quiet - or
+# DRAIN_WAIT_SECONDS has passed - is its container swapped, so a deploy no longer
+# interrupts live video jobs. The flag is in memory, so the new container claims
+# again as soon as it is up.
+DRAIN_WAIT_SECONDS=${DRAIN_WAIT_SECONDS:-420}
+
+node_call() { # <service> <method> <path>
+  docker compose exec -T "$1" node -e '
+    const [method, path] = process.argv.slice(1);
+    fetch("http://127.0.0.1:8080/admin/api" + path, { method, headers: { "x-admin-key": process.env.ADMIN_API_KEY, "content-type": "application/json" }, body: method === "POST" ? "{}" : undefined })
+      .then((r) => r.json()).then((j) => console.log(JSON.stringify(j)))
+      .catch((e) => { console.log(JSON.stringify({ error: e.message })); process.exit(1); });
+  ' "$2" "$3" 2>/dev/null
+}
+
+drain_running() { # jobs still running on <service>
+  node_call "$1" GET "/drain" | sed -n 's/.*"running":\([0-9]*\).*/\1/p'
+}
+
 for service in $API_SERVICES; do
+  if node_call "$service" POST "/drain?on=1" | grep -q '"draining":true'; then
+    waited=0
+    while [ "$waited" -lt "$DRAIN_WAIT_SECONDS" ]; do
+      left=$(drain_running "$service")
+      [ -z "$left" ] && break
+      [ "$left" = 0 ] && break
+      echo "Draining $service: $left job(s) still running (${waited}s of ${DRAIN_WAIT_SECONDS}s)..."
+      sleep 10
+      waited=$((waited + 10))
+    done
+    echo "Replacing $service (running: ${left:-unknown})"
+  else
+    echo "Replacing $service without draining (node too old to drain)"
+  fi
   docker compose up -d --no-deps "$service"
   container=$(docker compose ps -q "$service")
   [ "$service" = api ] && [ -z "$container" ] && container=$CONTAINER

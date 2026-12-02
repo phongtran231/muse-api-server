@@ -231,6 +231,14 @@ const config = Object.freeze({
       image: int('ACCOUNT_IMAGE_CONCURRENCY', 2, { min: 1, max: 2000 }),
       video: int('ACCOUNT_VIDEO_CONCURRENCY', 1, { min: 1, max: 2000 })
     }),
+    // Rest between two media jobs on the SAME account. The upstream answers an
+    // account that generates back to back with "video generation isn't available
+    // in your country or region"; measured on 2026-12-02, an account's chance of
+    // that refusal grew with its videos per hour (10% at none, 38% at 1-2, 63% at
+    // 3-5), so pacing each account is what keeps it usable.
+    videoRestMs: int('ACCOUNT_VIDEO_REST_SEC', 90, { min: 0, max: 3600 }) * 1000,
+    // How long a country/region refusal sets an account aside.
+    regionPauseMs: int('REGION_PAUSE_MIN', 30, { min: 1, max: 1440 }) * 60 * 1000,
     // Zero keeps chat queued until a slot is free or its caller disconnects.
     chatSlotWaitMs: int('CHAT_SLOT_WAIT_MS', 0, { min: 0, max: 300000 }),
     keepAliveIntervalMs: int('KEEPALIVE_INTERVAL_MIN', 15, { min: 1, max: 1440 }) * 60 * 1000,

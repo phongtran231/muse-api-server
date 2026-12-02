@@ -406,6 +406,29 @@ router.post('/api/capability-limits/clear', async (req, res, next) => {
   }
 });
 
+/**
+ * Drain this node for a deploy: it finishes its running jobs and claims no new
+ * ones, so scripts/deploy-vps.sh can wait for a node to go quiet before replacing
+ * its container instead of interrupting live jobs. In-memory only: the replacement
+ * container starts claiming by itself.
+ */
+router.post('/api/drain', (req, res, next) => {
+  try {
+    const on = String(req.body?.on ?? req.query.on ?? '1') !== '0';
+    res.json({ object: 'drain', ...dispatcher.setDraining(on) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/api/drain', (req, res, next) => {
+  try {
+    res.json({ object: 'drain', ...dispatcher.drainStatus() });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/api/capacity', async (req, res, next) => {
   try {
     const local = pool.capacity();
@@ -430,7 +453,7 @@ router.get('/api/capacity', async (req, res, next) => {
     const nodes = [local, ...others];
     const total = { loaded: 0, disabled: 0, per_capability: {} };
     for (const cap of ['chat', 'image', 'video']) {
-      total.per_capability[cap] = { active: 0, available: 0, limit: 0, usable_accounts: 0, sleeping: 0, blocked: { capability_paused: 0, quota_exhausted: 0, cooldown: 0, expired: 0, capability_off: 0 } };
+      total.per_capability[cap] = { active: 0, available: 0, limit: 0, usable_accounts: 0, sleeping: 0, blocked: { capability_paused: 0, quota_exhausted: 0, cooldown: 0, expired: 0, capability_off: 0, resting: 0 } };
     }
     for (const n of nodes) {
       if (n.error) continue;
