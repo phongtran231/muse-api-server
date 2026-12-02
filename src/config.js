@@ -255,6 +255,16 @@ const config = Object.freeze({
   jobs: Object.freeze({
     maxPendingGlobal: int('QUEUE_MAX_PENDING', 2000, { min: 1, max: 10000000 }),
     maxAttempts: int('JOB_MAX_ATTEMPTS', 2, { min: 1, max: 10 }),
+    // A reply like "video generation isn't available for this account in your
+    // country or region" is retried on another account and does not consume an
+    // attempt, so without a cap one prompt the model simply will not make walks
+    // the whole pool and benches every account it touches (m2 2026-12-02: 308
+    // jobs burned 3590 accounts, 59% of all account switches that hour).
+    maxAccountSwitches: int('JOB_MAX_ACCOUNT_SWITCHES', 4, { min: 1, max: 50 }),
+    // Accounts that must refuse THE SAME job before the refusal is read as the
+    // prompt's fault instead of the accounts': from then on the job is failed
+    // and no further account is benched for it.
+    promptRefusalEvidence: int('JOB_PROMPT_REFUSAL_EVIDENCE', 2, { min: 1, max: 20 }),
     // Job WebSockets a single job proxy may carry. Accounts alone decide how many jobs
     // could run, so without this a gateway oversubscribes a shrunken proxy pool and the
     // jobs time out instead of failing fast (muse3 2026-12-01: 159 jobs over 3 proxies,

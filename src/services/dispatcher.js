@@ -439,10 +439,19 @@ class Dispatcher extends EventEmitter {
           throw new ApiError(ErrorCodes.UPSTREAM_OVERLOADED, { message: sanitize(result?.error) || undefined });
         }
         // ...unless the reply says the account itself is capped / not allowed:
-        // pause that capability on the account for 24h and retry elsewhere.
+        // pause that capability on the account and retry elsewhere.
         const limit = detectAccountLimit(result?.text || result?.error);
         if (limit) {
           const reply = result?.text || result?.error;
+          // The model uses the same wording ("video generation isn't available for
+          // this account in your country or region") for a prompt it will not make.
+          // Once this many accounts have refused THIS job, read it as the prompt's
+          // fault: stop benching accounts for it and fail it.
+          const refusedBefore = (job.excluded_accounts || []).length;
+          if (limit === 'blocked' && refusedBefore >= config.jobs.promptRefusalEvidence) {
+            log.warn({ job: job._id, accounts: refusedBefore + 1 }, 'The same prompt was refused by several accounts; treating it as a content refusal, not an account limit');
+            throw new ApiError(ErrorCodes.CONTENT_NOT_GENERATED, { message: sanitize(result?.error) || undefined });
+          }
           // Weekly allowance: paused until Meta's quota reset, not just 24h.
           const until = limit === 'cap' && isWeeklyCap(reply) ? pool.quotaResetsAt(ctx.lease.accountId) : null;
           pool.limitCapability(ctx.lease.accountId, job.type, { kind: limit, message: reply, until });
@@ -618,7 +627,10 @@ class Dispatcher extends EventEmitter {
 
     // The account hit its cap / may not make this media type: not the prompt's
     // fault, so retry on another account without consuming an attempt.
-    if (apiError.code === 'account_limit_reached' && !this.stopping && pool.hasAlternative(job.type, excluded)) {
+    // Switching account costs no attempt, so it needs its own ceiling: otherwise a
+    // job the model keeps declining hops from account to account without end.
+    const switchesLeft = excluded.length <= config.jobs.maxAccountSwitches;
+    if (apiError.code === 'account_limit_reached' && switchesLeft && !this.stopping && pool.hasAlternative(job.type, excluded)) {
       const res = await Job.updateOne(guard, {
         $set: { status: 'queued', node_id: null, execution_id: null, account_id: null, progress: 0, progress_text: 'Account limit reached; retrying on another account', heartbeat_at: null, last_attempt_error: errorInfo },
         $inc: { attempts: -1 },
