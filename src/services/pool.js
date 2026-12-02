@@ -103,7 +103,7 @@ const MIN_USABLE_AFTER_BENCH = 20;
  * through the wake proxy plus a fresh noise handshake, i.e. the upstream sees a
  * brand new session; /admin/api/conn-stats makes the churn and its causes visible.
  */
-const connStats = { connects: 0, connect_wake: 0, renewals: 0, renew_wake: 0, retires: Object.create(null), since: new Date().toISOString() };
+const connStats = { connects: 0, connect_wake: 0, renewals: 0, renew_wake: 0, retires: Object.create(null), renew_reasons: Object.create(null), since: new Date().toISOString() };
 // Muse's own video/image backend failed (seen in bursts: "the video service is
 // overloaded right now — it returned a 503"). Neither the prompt nor the account
 // is at fault. Content refusals ("I can't make that video as described") do not match.
@@ -284,7 +284,7 @@ class AccountPool extends EventEmitter {
       }
     }
     await this._flushStats().catch(() => {});
-    for (const entry of this.entries.values()) this._closeClient(entry.client);
+    for (const entry of this.entries.values()) this._closeClient(entry.client, 'shutdown');
   }
 
   // ---------------------------------------------------------------------------
@@ -603,6 +603,7 @@ class AccountPool extends EventEmitter {
       live_sockets: live,
       ...connStats,
       retires: { ...connStats.retires },
+      renew_reasons: { ...connStats.renew_reasons },
       socket_closes: { ...(MuseClient.closeReasons || {}) }
     };
   }
@@ -1023,6 +1024,8 @@ class AccountPool extends EventEmitter {
 
     // If account has an attached cookie and WSS is missing or expired or forced, auto-renew before connecting
     if (cred.has_cookie && (!cred.has_wss || cred.wss_expired || entry.forceRefresh)) {
+      const why = !cred.has_wss ? 'no_wss' : cred.wss_expired ? 'wss_expired' : 'force_refresh';
+      connStats.renew_reasons[why] = (connStats.renew_reasons[why] || 0) + 1;
       try {
         log.info({ account: entry.id, name: entry.doc.name }, 'Account credentials missing or expired WSS; auto-renewing from cookie before connect');
         await this._renewCredential(entry, renewOptions);
@@ -1049,7 +1052,7 @@ class AccountPool extends EventEmitter {
           await c.connect();
           return c;
         } catch (err) {
-          this._closeClient(c);
+          this._closeClient(c, 'handshake_failed');
           if (attempt < 2 && jobProxy && proxyPool.job.reportFailure(jobProxy, err)) {
             log.warn({ account: entry.id, jobProxy: proxyLabel(jobProxy), err: sanitize(err.message) }, 'Job proxy unreachable; retrying through another proxy');
             jobProxy = proxyPool.job.pick();
@@ -1067,7 +1070,7 @@ class AccountPool extends EventEmitter {
       // 502/503/504 on the WSS handshake usually means the VM is suspended: a cookie
       // renewal requests a wake over HTTP when this connection is needed by a job.
       const retryable = err.code === 'MUSE_AUTH_EXPIRED' || /403|401|\b50[234]\b|closed before the handshake|ECONNREFUSED|ETIMEDOUT|expired/i.test(err.message || '');
-      this._closeClient(client);
+      this._closeClient(client, 'connect_failed');
 
       // If account has a session cookie and hit a retryable error, auto-renew fresh WSS URL from the cookie
       if (cred.has_cookie && retryable) {
@@ -1203,11 +1206,11 @@ class AccountPool extends EventEmitter {
     });
   }
 
-  _closeClient(client) {
+  _closeClient(client, reason = 'pool_close') {
     if (!client) return;
     try {
       client.removeAllListeners('close');
-      client.close();
+      client.close(reason);
     } catch (e) {
       /* ignore */
     }
@@ -1227,7 +1230,7 @@ class AccountPool extends EventEmitter {
       const busy = entry.active.chat + entry.active.image + entry.active.video;
       if (busy === 0 || Date.now() - startedAt > RETIRE_MAX_WAIT_MS) {
         clearInterval(timer);
-        this._closeClient(old);
+        this._closeClient(old, 'retire:' + reason);
       }
     }, RETIRE_CHECK_INTERVAL_MS);
     timer.unref?.();
