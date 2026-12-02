@@ -984,8 +984,8 @@ class AccountPool extends EventEmitter {
       }
     }
 
-    // One job proxy per connection (random pick); null = direct.
-    let jobProxy = proxyPool.job.pick();
+    // One job proxy per ACCOUNT (same IP across its reconnects); null = direct.
+    let jobProxy = proxyPool.job.pickFor(entry.id);
     const buildClient = (force) => {
       const client = new MuseClient({ cookies: entry.doc.credential, proxy, jobProxy });
       if (force) client.forceRefresh = true;

@@ -137,6 +137,24 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
     return alive[Math.floor(Math.random() * alive.length)];
   }
 
+  /**
+   * The same proxy for the same `key` (an account) as long as the alive set holds.
+   * A random pick per connection made one account reach the upstream from a dozen
+   * different datacentre IPs, which reads as a shared/automated account; one steady
+   * IP per account looks like one person. Falls back to a random pick without a key.
+   */
+  function pickFor(key) {
+    if (!key) return pick();
+    const alive = proxies.filter(isAlive).sort();
+    if (!alive.length) return null;
+    let h = 2166136261;
+    for (let i = 0; i < key.length; i += 1) {
+      h ^= key.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return alive[(h >>> 0) % alive.length];
+  }
+
   /** One proxy per line (or an array), any format accepted by normalizeProxy; duplicates removed. */
   function parse(input) {
     const lines = Array.isArray(input) ? input : String(input || '').split(/\r?\n/);
@@ -402,7 +420,7 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
     });
   }
 
-  return { load, save, add, refresh, purgeExpired, purgeDead, list, status, pick, hasUsable, aliveCount, parse, checkAll, stop, reportFailure };
+  return { load, save, add, refresh, purgeExpired, purgeDead, list, status, pick, pickFor, hasUsable, aliveCount, parse, checkAll, stop, reportFailure };
 }
 
 const wakePool = createProxyPool({
