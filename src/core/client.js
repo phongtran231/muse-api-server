@@ -1414,9 +1414,11 @@ class MuseClient extends EventEmitter {
         }
       };
 
-      // Media generation relies on WebSocket push events; polling every 2s instead of 400ms
-      // cuts /chat/history traffic by 5x per job and prevents proxy saturation under load.
-      const pollIntervalMs = options.waitForKind ? 2000 : 400;
+      // Polling /chat/history every 400ms is how a finished generation is noticed:
+      // slowing it to 2s on 2026-12-02 made every video job run into its 300s timeout
+      // across all four gateways, so the interval stays at 400ms until the completion
+      // path no longer depends on it.
+      const pollIntervalMs = 400;
       let pollTimer = null;
       let unchangedTicks = 0;
       let lastPolledText = '';
@@ -1558,7 +1560,7 @@ class MuseClient extends EventEmitter {
               } else if (options.waitForKind && !hasExpectedMedia()) {
                 // Text-only final reply (declined / failed / question): settle, then end the turn without media.
                 const lastText = lastAssistant?.display_text || lastAssistant?.payload?.content || '';
-                const isFinalReply = isAssistantCompleted && !isAgentWorking && NO_MEDIA_REPLY_RE.test(lastText);
+                const isFinalReply = isAssistantCompleted && !hasActiveToolTask && NO_MEDIA_REPLY_RE.test(lastText);
                 if (!isFinalReply) {
                   noMediaReplyText = null;
                 } else if (noMediaReplyText !== currentTurnText) {
