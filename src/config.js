@@ -270,6 +270,10 @@ const config = Object.freeze({
     // jobs time out instead of failing fast (muse3 2026-12-01: 159 jobs over 3 proxies,
     // 132 timeouts in 15 min). No cap when the pool is empty (egress is direct).
     perProxy: int('JOBS_PER_PROXY', 30, { min: 1, max: 1000 }),
+    // Pull the finished media over a socket reopened WITHOUT the job proxy. Generation
+    // still goes through the proxy; only the file transfer does not, because /fs/read
+    // moves megabytes and a job proxy at 0.01 MB/s turns a 55s video into a 260s job.
+    downloadDirect: bool('JOB_DOWNLOAD_DIRECT', false),
     pollIntervalMs: int('DISPATCHER_POLL_MS', 1000, { min: 100, max: 60000 }),
     heartbeatStaleMs: int('JOB_HEARTBEAT_STALE_MS', 90000, { min: 10000, max: 3600000 }),
     syncWaitMaxMs: int('SYNC_WAIT_MAX_MS', 150000, { min: 1000, max: 900000 }),

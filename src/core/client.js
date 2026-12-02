@@ -242,6 +242,12 @@ class MuseClient extends EventEmitter {
     this.proxy = resolveProxy(options.proxy || process.env.MUSE_PROXY || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || null);
     // Proxy for the job WebSocket only (job proxy pool); `proxy` is for muse.ai HTTP calls.
     this.jobProxy = options.jobProxy || null;
+    // The finished media is pulled with /fs/read over this same socket, 1 MB per round
+    // trip, so a slow job proxy dominates the job: measured 2026-12-02, the model needed
+    // 55s and the download 200s through proxies doing 0.01-0.02 MB/s while the server
+    // itself does 13-15 MB/s. With this on, the socket is reopened WITHOUT the job proxy
+    // once the media exists, so only the file transfer leaves the proxy.
+    this.downloadDirect = Boolean(options.downloadDirect);
     // Bootstrap resumes a suspended VM with POST /api/hatch/vm/wake (what muse.ai does on page load).
     this.wake = Boolean(options.wake);
     this.ws = null;
@@ -1075,6 +1081,27 @@ class MuseClient extends EventEmitter {
   /**
    * Read raw file from VM via /fs/read with safe chunking and verification
    */
+  /**
+   * Reopens the socket without the job proxy, for the file transfer only. The VM drops
+   * an older connection when a second one arrives, so this runs only after the media is
+   * ready (the generation turn is over) and never alongside it.
+   */
+  async _switchToDirectForDownload() {
+    if (!this.downloadDirect || !this.jobProxy || !this.wsUrl) return false;
+    const was = this.jobProxy;
+    try {
+      this.close('download_switch');
+      this.jobProxy = null;
+      await this.connect();
+      return true;
+    } catch (err) {
+      console.warn('[Muse] Could not reopen the socket for a direct download: ' + err.message);
+      this.jobProxy = was;
+      try { await this.connect(); } catch (e) { /* the caller sees the read fail */ }
+      return false;
+    }
+  }
+
   async readFile(filePath, maxBytes = 100 * 1024 * 1024, { signal } = {}) {
     // Strip sandbox:// if present
     const cleanPath = filePath.replace(/^sandbox:\/\//, '');
@@ -1795,6 +1822,7 @@ class MuseClient extends EventEmitter {
       options.signal?.throwIfAborted();
       if (download && imgPath) {
         if (onProgress) onProgress('Downloading image...');
+        await this._switchToDirectForDownload();
         buffer = await this.readFile(imgPath, options.maxBytes, { signal: options.signal });
         if (options.includeBase64 !== false) base64 = buffer.toString('base64');
       }
@@ -1876,6 +1904,7 @@ class MuseClient extends EventEmitter {
       options.signal?.throwIfAborted();
       if (download && vidPath) {
         if (onProgress) onProgress('Downloading video...');
+        await this._switchToDirectForDownload();
         buffer = await this.readFile(vidPath, options.maxBytes, { signal: options.signal });
         if (options.includeBase64 !== false) base64 = buffer.toString('base64');
       }
