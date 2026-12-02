@@ -1418,6 +1418,20 @@ class AccountPool extends EventEmitter {
       if (entry.isRenewing) continue;
       if (this._rateLimitRemaining(entry)) continue; // Meta is rate limiting this egress: don't extend the block
 
+      // Not connected is not the same as broken: the stored wss:// URL lives about
+      // 20 hours, so a plain reconnect reuses the session the upstream already knows.
+      // Re-deriving one costs an HTTP wake through the wake proxy and makes the
+      // upstream see a brand new client, which is what drove the churn measured on
+      // 2026-12-02 (one node: 460 renewals and 800 connects in 30 min for 350 live
+      // sockets, every retire attributed to 'credential_renewed').
+      if (!force && isDisconnected && !isExpiredOrDegraded && !isWssExpiring) {
+        entry.lastRenewAttempt = now;
+        connStats.reconnects_without_renew = (connStats.reconnects_without_renew || 0) + 1;
+        this._ensureClient(entry).catch(() => {});
+        results.push({ id: entry.id, name: entry.doc.name, recovered: true, status: 'reconnecting' });
+        continue;
+      }
+
       entry.lastRenewAttempt = now;
       log.info({ account: entry.id, name: entry.doc.name, reason: { isExpiredOrDegraded, isWssExpiring, hasFailures, isDisconnected } }, 'Watchdog auto-recovering unusable account...');
 
