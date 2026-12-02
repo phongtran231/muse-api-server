@@ -222,9 +222,17 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
       // 407 or a closed tunnel proves the proxy itself answered; only those start the
       // removal clock (timeouts and network errors keep it where it was).
       const rejected = /\b407\b/.test(error);
-      const deadSince = rejected || closed ? prev.dead_since || Date.now() : prev.dead_since || null;
-      health.set(proxy, { ...prev, checked_at: new Date().toISOString(), error, closed_checks: closedChecks, dead_since: deadSince, dead_reason: rejected ? '407' : closed ? 'closed' : prev.dead_reason || null });
-      if (isProxyDead(err) || (closedChecks >= CHECKS_TO_DISABLE && spare)) disable(proxy, error, { immediate: true });
+      // A proxy that answers nothing at all, check after check, while other proxies of
+      // the same pool pass theirs, is not "the server is loaded" - it is dead. Measured
+      // on 2026-12-02: 3 of 12 new proxies never answered muse.ai yet stayed alive:true
+      // with "no response within 15s", so jobs kept being sent into them and timed out.
+      const silent = err.code === 'ERR_CANCELED';
+      const silentChecks = silent ? (prev.silent_checks || 0) + 1 : 0;
+      const othersAnswer = proxies.some((p) => p !== proxy && health.get(p)?.alive !== false && !health.get(p)?.error);
+      const silentDead = silentChecks >= CHECKS_TO_DISABLE && othersAnswer && spare;
+      const deadSince = rejected || closed || silentDead ? prev.dead_since || Date.now() : prev.dead_since || null;
+      health.set(proxy, { ...prev, checked_at: new Date().toISOString(), error, closed_checks: closedChecks, silent_checks: silentChecks, dead_since: deadSince, dead_reason: rejected ? '407' : closed ? 'closed' : silentDead ? 'silent' : prev.dead_reason || null });
+      if (isProxyDead(err) || (closedChecks >= CHECKS_TO_DISABLE && spare) || silentDead) disable(proxy, error, { immediate: true });
     }
   }
 
@@ -241,7 +249,7 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
       // A closed tunnel can just mean "busy": only drop those while the pool stays big
       // enough, so a load spike never empties it. 407 (wrong / expired auth) always goes.
       if (h.dead_reason === '407') return true;
-      return h.dead_reason === 'closed' && someAlive && proxies.length > KEEP_ALIVE_MIN;
+      return (h.dead_reason === 'closed' || h.dead_reason === 'silent') && someAlive && proxies.length > KEEP_ALIVE_MIN;
     });
     if (!dead.length) return 0;
     await Setting.updateOne(
