@@ -429,6 +429,31 @@ router.get('/api/drain', (req, res, next) => {
   }
 });
 
+/**
+ * Connection churn: how often this deployment opens sockets, renews wss:// URLs
+ * and drops sockets, and why. A reconnect is a new session upstream, so a high
+ * ratio of connects to jobs is worth seeing.
+ */
+router.get('/api/conn-stats', async (req, res, next) => {
+  try {
+    const local = pool.connectionStats();
+    if (req.query.local === '1') return res.json({ object: 'conn_stats_node', ...local });
+    const urls = Object.entries(config.pool.groupUrls).filter(([group]) => group !== config.pool.group);
+    const others = await Promise.all(urls.map(async ([group, url]) => {
+      try {
+        const r = await axios.get(`${url}/admin/api/conn-stats?local=1`, { headers: { 'x-admin-key': config.security.adminApiKey }, timeout: 15000, validateStatus: () => true });
+        if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+        return r.data;
+      } catch (err) {
+        return { node: `group:${group || '(default)'}`, error: sanitize(err.message).slice(0, 120) };
+      }
+    }));
+    res.json({ object: 'conn_stats', nodes: [local, ...others] });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/api/capacity', async (req, res, next) => {
   try {
     const local = pool.capacity();

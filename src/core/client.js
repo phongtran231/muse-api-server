@@ -598,7 +598,7 @@ class MuseClient extends EventEmitter {
         connectSettled = true;
         clearSettleWatcher();
         reject(new Error('Upstream WebSocket handshake timed out.'));
-        this.close();
+        this.close('handshake_timeout');
       }, 60000);
       handshakeTimer.unref?.();
 
@@ -671,7 +671,7 @@ class MuseClient extends EventEmitter {
                 connectSettled = true;
                 reject(err);
               }
-              this.close();
+              this.close('noise_error');
             }
             return;
           }
@@ -839,7 +839,7 @@ class MuseClient extends EventEmitter {
         const pending = this.pendingStreams.get(streamKey);
         this.pendingStreams.delete(streamKey);
         pending?.reject(err);
-        if (!signal?.aborted && this.ws === socket) this.close();
+        if (!signal?.aborted && this.ws === socket) this.close('send_failed');
       });
       if (signal?.aborted) abort();
     });
@@ -1244,7 +1244,7 @@ class MuseClient extends EventEmitter {
         cleanup(!aborted);
         if (aborted && streamSessionId) {
           const deleted = await this.deleteSession(streamSessionId).catch(() => null);
-          if (!deleted?.ok) this.close();
+          if (!deleted?.ok) this.close('session_delete_failed_abort');
           this.guardedSessions?.delete(streamSessionId);
         }
 
@@ -1630,7 +1630,7 @@ class MuseClient extends EventEmitter {
         // Session deletion stops this turn without closing other sessions.
         if (streamSessionId && this.ws?.readyState === 1) {
           const deleted = await this.deleteSession(streamSessionId).catch(() => null);
-          if (!deleted?.ok) this.close();
+          if (!deleted?.ok) this.close('session_delete_failed');
         }
         this.guardedSessions?.delete(streamSessionId);
         reject(err);
@@ -1967,7 +1967,15 @@ class MuseClient extends EventEmitter {
     }
   }
 
-  close() {
+  /**
+   * Closes the upstream socket. `reason` is recorded so the gateway can show why
+   * sockets are being dropped: a reconnect costs an HTTP wake through the wake
+   * proxy and a fresh noise handshake, i.e. a brand new session upstream.
+   */
+  close(reason = 'unspecified') {
+    if (this.ws) {
+      MuseClient.closeReasons[reason] = (MuseClient.closeReasons[reason] || 0) + 1;
+    }
     if (this._pingTimer) {
       clearInterval(this._pingTimer);
       this._pingTimer = null;
@@ -1985,9 +1993,12 @@ class MuseClient extends EventEmitter {
   }
 
   disconnect() {
-    return this.close();
+    return this.close('disconnect');
   }
 }
+
+// How many sockets were closed, by reason. Read through /admin/api/conn-stats.
+MuseClient.closeReasons = Object.create(null);
 
 /**
  * Asks Meta to resume a VM, as the muse.ai web app does on load and on every

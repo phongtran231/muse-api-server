@@ -98,6 +98,12 @@ const SOFT_CAP_MS = 15 * 60 * 1000;
 // MIN_USABLE_AFTER_BENCH accounts able to serve that capability.
 const REGION_RE = /\b(country|region)\b/i;
 const MIN_USABLE_AFTER_BENCH = 20;
+/**
+ * Why upstream sockets are opened and dropped. Every reconnect costs an HTTP wake
+ * through the wake proxy plus a fresh noise handshake, i.e. the upstream sees a
+ * brand new session; /admin/api/conn-stats makes the churn and its causes visible.
+ */
+const connStats = { connects: 0, connect_wake: 0, renewals: 0, renew_wake: 0, retires: Object.create(null), since: new Date().toISOString() };
 // Muse's own video/image backend failed (seen in bursts: "the video service is
 // overloaded right now — it returned a 503"). Neither the prompt nor the account
 // is at fault. Content refusals ("I can't make that video as described") do not match.
@@ -588,6 +594,19 @@ class AccountPool extends EventEmitter {
    * the nodes of the deployment, so the real number of accounts able to make a video is
    * visible from outside (nginx pins /admin to node 1).
    */
+  /** Connection churn of this node: opens, renewals, retires and socket closes. */
+  connectionStats() {
+    const live = [...this.entries.values()].filter((e) => e.client?.ws && e.client.ws.readyState === 1).length;
+    return {
+      node: config.server.nodeId,
+      group: config.pool.group,
+      live_sockets: live,
+      ...connStats,
+      retires: { ...connStats.retires },
+      socket_closes: { ...(MuseClient.closeReasons || {}) }
+    };
+  }
+
   capacity(now = Date.now()) {
     const out = { node: config.server.nodeId, group: config.pool.group, loaded: 0, disabled: 0, per_capability: {} };
     const caps = ['chat', 'image', 'video'];
@@ -831,7 +850,7 @@ class AccountPool extends EventEmitter {
     const cred = describeCredential(entry.doc.credential);
 
     if (apiError.code === 'upstream_auth_failed') {
-      this._retireClient(entry);
+      this._retireClient(entry, 'auth_failed');
       // If the account has an attached session cookie, trigger automatic WSS re-derivation immediately
       if (cred.has_cookie && cred.cookie) {
         entry.forceRefresh = true;
@@ -987,6 +1006,8 @@ class AccountPool extends EventEmitter {
   }
 
   async _connect(entry, { wake = false } = {}) {
+    connStats.connects += 1;
+    if (wake) connStats.connect_wake += 1;
     // One proxy per connection: with proxy "pool" a random pool entry is picked here
     // for the muse.ai HTTP calls (token renewal / wake); the WebSocket always goes direct.
     // A renewal that ran just before (watchdog / keep-alive) already picked one: reuse it.
@@ -1196,9 +1217,10 @@ class AccountPool extends EventEmitter {
    * Detaches the current client so new requests open a fresh connection, while
    * in-flight requests on the old socket are allowed to finish.
    */
-  _retireClient(entry) {
+  _retireClient(entry, reason = 'unspecified') {
     const old = entry.client;
     if (!old) return;
+    connStats.retires[reason] = (connStats.retires[reason] || 0) + 1;
     entry.client = null;
     const startedAt = Date.now();
     const timer = setInterval(() => {
@@ -1267,6 +1289,8 @@ class AccountPool extends EventEmitter {
 
   // Renewal never waits for a connection: _connect may itself be its caller.
   async _renewCredential(entry, options = {}) {
+    connStats.renewals += 1;
+    if (options.wake) connStats.renew_wake += 1;
     if (!entry || entry.removed || !entry.doc.enabled) return null;
     if (entry.isRenewing) {
       return entry.isRenewing;
@@ -1326,7 +1350,7 @@ class AccountPool extends EventEmitter {
         }
       ).catch((err) => log.warn({ account: entry.id, err: err.message }, 'Failed to persist auto-renewed credentials'));
 
-      this._retireClient(entry);
+      this._retireClient(entry, 'credential_renewed');
       entry.failures = 0;
       entry.cooldownUntil = 0;
       entry.forceRefresh = false;
@@ -1458,14 +1482,14 @@ class AccountPool extends EventEmitter {
     const credentialChanged = existing && (existing.doc.credential !== doc.credential || existing.doc.proxy !== doc.proxy);
     const entry = this._upsertEntry(doc);
     if (credentialChanged) {
-      this._retireClient(entry);
+      this._retireClient(entry, 'credential_changed');
       entry.failures = 0;
       entry.cooldownUntil = 0;
       entry.forceRefresh = false;
       entry.status = 'unknown';
     }
     if (!doc.enabled) {
-      this._retireClient(entry);
+      this._retireClient(entry, 'disabled');
       entry.status = 'disabled';
     } else if (entry.status === 'disabled') {
       entry.status = 'unknown';
@@ -1479,7 +1503,7 @@ class AccountPool extends EventEmitter {
     const entry = this.entries.get(accountId);
     if (!entry) return;
     entry.removed = true;
-    this._retireClient(entry);
+    this._retireClient(entry, 'removed');
     this.entries.delete(accountId);
     for (const cap of CAPABILITIES) {
       const queue = this.waiters[cap];
