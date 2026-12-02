@@ -2014,7 +2014,68 @@ test('media jobs are capped by the job proxies that are usable right now', () =>
   alive = 3;
   assert.equal(proxyCap('chat', 600, 0), 600); // chat không đi qua proxy job
   alive = 0;
-  assert.equal(proxyCap('video', 600, 0), 600); // không proxy nào sống: đi trực tiếp
+  assert.equal(proxyCap('video', 600, 0), 0); // có pool nhưng toàn bộ proxy chết: giữ job lại, không xả ra direct IP gây 429
   pool = 0;
   assert.equal(proxyCap('video', 600, 0), 600); // pool trống: không có gì để chặn
+});
+
+test('proxy/WAF 403 and 407 are not classified as UPSTREAM_AUTH_FAILED; proxy errors are transport failures', () => {
+  const { classifyUpstreamError, isTransportFailure } = require('../src/errors');
+  const waf403 = classifyUpstreamError(new Error('HTTP 403 Forbidden from proxy'));
+  assert.equal(waf403.code, 'upstream_error');
+  assert.equal(isTransportFailure(waf403), true);
+
+  const proxy407 = classifyUpstreamError(new Error('proxy authentication rejected (407, expired or wrong credentials)'));
+  assert.equal(proxy407.code, 'upstream_error');
+  assert.equal(isTransportFailure(proxy407), true);
+
+  const timeoutErr = classifyUpstreamError(new Error('connect ETIMEDOUT 10.0.0.1:8080'));
+  assert.equal(timeoutErr.code, 'upstream_timeout');
+  assert.equal(isTransportFailure(timeoutErr), true);
+
+  const authExpired = classifyUpstreamError(Object.assign(new Error('HTTP 401'), { code: 'MUSE_AUTH_EXPIRED' }));
+  assert.equal(authExpired.code, 'upstream_auth_failed');
+  assert.equal(isTransportFailure(authExpired), false);
+});
+
+test('proxyPool.pick supports exclude set and _renewCredential fails over across wake proxies', async () => {
+  const { createProxyPool } = isolated('src/services/proxyPool.js', {
+    '../models': { Setting: { findOne: () => ({ lean: async () => null }), findOneAndUpdate: async () => ({}) } },
+    axios: { get: async () => ({ status: 200 }) },
+    'https-proxy-agent': { HttpsProxyAgent: class {} }
+  }, '', { AbortSignal });
+  const p = createProxyPool({ settingKey: 'w', description: 'w', name: 'wake' });
+  const [p1, p2] = await p.save('10.0.0.1:8080:u:p\n10.0.0.2:8080:u:p');
+  assert.equal(p.pick({ exclude: [p1] }), p2);
+  assert.equal(p.pick({ exclude: new Set([p1, p2]) }), null);
+  p.stop();
+
+  const tried = [];
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async () => ({}) }, Job: {}, Setting: {} },
+    './proxyPool': {
+      job: { hasUsable: () => false, pickFor: () => null, pick: () => null, reportFailure: () => false },
+      pick: ({ exclude } = {}) => [p1, p2].find((x) => !(exclude && exclude.has(x))) || null,
+      list: () => [p1, p2],
+      reportFailure: () => true
+    },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true, cookie: 'hatch_sess=ok', type: 'hybrid' }), setProxyPoolPicker: () => {}, resolveProxy: () => p1, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': {
+      MuseClient: class {},
+      fetchWssFromCookie: async (_cookie, proxy) => {
+        tried.push(proxy);
+        if (proxy === p1) throw new Error('Proxy connection ended before receiving CONNECT response');
+        return { wsUrl: 'wss://hatch.metaaivm.com/v1/noise?vm_id=v1', hybrid: 'wss://hatch.metaaivm.com/v1/noise?vm_id=v1\nhatch_sess=ok', expiry: Date.now() + 3600e3 };
+      }
+    }
+  }, '', { AbortSignal });
+  const accPool = new mod.AccountPool();
+  const entry = {
+    id: 'acc1', removed: false, status: 'unknown', cooldownUntil: 0, failures: 0,
+    active: { chat: 0, image: 0, video: 0 }, doc: { _id: 'acc1', name: 'acc1', enabled: true, proxy: 'pool', credential: 'hatch_sess=ok' }
+  };
+  const res = await accPool._renewCredential(entry, { wake: true });
+  assert.equal(res.ok, true);
+  assert.deepEqual(tried, [p1, p2]);
+  accPool.stop?.();
 });

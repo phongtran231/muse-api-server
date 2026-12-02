@@ -131,9 +131,15 @@ function createProxyPool({ settingKey, description, name, onApply = () => {} }) 
     return proxies.filter(isAlive).length;
   }
 
-  function pick() {
-    const alive = proxies.filter(isAlive);
+  function pick({ exclude } = {}) {
+    const excluded = typeof exclude?.has === 'function' ? exclude : (Array.isArray(exclude) ? new Set(exclude) : null);
+    let alive = proxies.filter(isAlive);
     if (!alive.length) return null;
+    if (excluded && excluded.size > 0) {
+      const others = alive.filter((p) => !excluded.has(p));
+      if (others.length) alive = others;
+      else return null;
+    }
     return alive[Math.floor(Math.random() * alive.length)];
   }
 

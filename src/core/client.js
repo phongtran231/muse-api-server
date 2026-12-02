@@ -352,7 +352,8 @@ class MuseClient extends EventEmitter {
         const restConfig = {
           headers: restHeaders,
           validateStatus: () => true,
-          timeout: 15000
+          timeout: 15000,
+          ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(15000) } : {})
         };
         if (httpsAgent) {
           restConfig.httpsAgent = httpsAgent;
@@ -401,7 +402,10 @@ class MuseClient extends EventEmitter {
               tokenRes = await axios.post('https://muse.ai/api/hatch/token', {
                 vmAddress: endpointUrl,
                 vmName: vmId
-              }, restConfig);
+              }, {
+                ...restConfig,
+                ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(15000) } : {})
+              });
               if (tokenRes.status === 200 && tokenRes.data && tokenRes.data.token) break;
               if (tAttempt < 2) await new Promise(r => setTimeout(r, 1000));
             }
@@ -468,7 +472,9 @@ class MuseClient extends EventEmitter {
       },
       responseType: 'text',
       validateStatus: () => true,
-      maxRedirects: 5
+      maxRedirects: 5,
+      timeout: 15000,
+      ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(15000) } : {})
     };
 
     if (httpsAgent) {
@@ -1408,6 +1414,9 @@ class MuseClient extends EventEmitter {
         }
       };
 
+      // Media generation relies on WebSocket push events; polling every 2s instead of 400ms
+      // cuts /chat/history traffic by 5x per job and prevents proxy saturation under load.
+      const pollIntervalMs = options.waitForKind ? 2000 : 400;
       let pollTimer = null;
       let unchangedTicks = 0;
       let lastPolledText = '';
@@ -1514,13 +1523,14 @@ class MuseClient extends EventEmitter {
                 return s === 'running' || s === 'queued' || s === 'in_progress' || ds === 'working' || ds === 'starting';
               });
 
+              const isAgentWorking = hasActiveToolTask ||
+                                     latestActivityCode === 'working' ||
+                                     latestActivityCode === 'making_something' ||
+                                     latestActivityCode === 'responding' ||
+                                     latestActivityCode === 'thinking' ||
+                                     latestActivityCode === 'running';
+
               if (currentTurnText.length > 0 && currentTurnText === lastPolledText) {
-                const isAgentWorking = hasActiveToolTask ||
-                                       latestActivityCode === 'working' ||
-                                       latestActivityCode === 'making_something' ||
-                                       latestActivityCode === 'responding' ||
-                                       latestActivityCode === 'thinking' ||
-                                       latestActivityCode === 'running';
                 if (!isAgentWorking) {
                   unchangedTicks++;
                 } else {
@@ -1537,8 +1547,8 @@ class MuseClient extends EventEmitter {
               const isAssistantCompleted = lastAssistant?.status === 'completed' || lastAssistant?.payload?.status === 'completed';
               const isAllCompleted = (sessionCompleted || isAssistantCompleted) && !hasActiveToolTask;
 
-              // Required quiet ticks: 12 ticks (4.8s) if explicitly marked completed, 25 ticks (10.0s) if waiting on silence
-              const requiredTicks = isAllCompleted ? 12 : 25;
+              // Required quiet duration: ~4.8s if explicitly completed, ~10s if waiting on silence
+              const requiredTicks = Math.max(1, Math.round((isAllCompleted ? 4800 : 10000) / pollIntervalMs));
 
               if (hasTurnContent() && !hasActiveToolTask) {
                 if (unchangedTicks >= requiredTicks) {
@@ -1548,7 +1558,7 @@ class MuseClient extends EventEmitter {
               } else if (options.waitForKind && !hasExpectedMedia()) {
                 // Text-only final reply (declined / failed / question): settle, then end the turn without media.
                 const lastText = lastAssistant?.display_text || lastAssistant?.payload?.content || '';
-                const isFinalReply = isAssistantCompleted && !hasActiveToolTask && NO_MEDIA_REPLY_RE.test(lastText);
+                const isFinalReply = isAssistantCompleted && !isAgentWorking && NO_MEDIA_REPLY_RE.test(lastText);
                 if (!isFinalReply) {
                   noMediaReplyText = null;
                 } else if (noMediaReplyText !== currentTurnText) {
@@ -1602,11 +1612,10 @@ class MuseClient extends EventEmitter {
         }
       };
 
-      // Start proactive history polling after 300ms, every 400ms for continuous streaming & media check
       setTimeout(() => {
         if (isDone) return;
         pollHistory();
-        pollTimer = setInterval(pollHistory, 400);
+        pollTimer = setInterval(pollHistory, pollIntervalMs);
       }, 300);
 
       const cleanup = (clearGuard = true) => {
@@ -1785,7 +1794,7 @@ class MuseClient extends EventEmitter {
       if (download && imgPath) {
         if (onProgress) onProgress('Downloading image...');
         buffer = await this.readFile(imgPath, options.maxBytes, { signal: options.signal });
-        base64 = buffer.toString('base64');
+        if (options.includeBase64 !== false) base64 = buffer.toString('base64');
       }
     } finally {
       if (chatResult.sessionId) await this.deleteSession(chatResult.sessionId).catch(() => {});
@@ -1866,7 +1875,7 @@ class MuseClient extends EventEmitter {
       if (download && vidPath) {
         if (onProgress) onProgress('Downloading video...');
         buffer = await this.readFile(vidPath, options.maxBytes, { signal: options.signal });
-        base64 = buffer.toString('base64');
+        if (options.includeBase64 !== false) base64 = buffer.toString('base64');
       }
     } finally {
       if (chatResult.sessionId) await this.deleteSession(chatResult.sessionId).catch(() => {});
@@ -2011,7 +2020,11 @@ async function requestVmWake(vmId, restConfig, retryCount = 0) {
     retry_count: retryCount,
     connect_attempt_id: crypto.randomUUID(),
     wake_trigger: retryCount > 0 ? 'reconnect' : 'mount'
-  }, { ...restConfig, timeout: 10000 });
+  }, {
+    ...restConfig,
+    timeout: 10000,
+    ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(10000) } : {})
+  });
   if (res.status < 200 || res.status >= 300) {
     const err = new Error(`VM wake request failed with HTTP ${res.status}`);
     err.code = res.status === 401 ? 'MUSE_AUTH_EXPIRED' : 'MUSE_VM_WAKE_FAILED';
@@ -2084,7 +2097,10 @@ async function refreshSessionCookie(cookieString, proxy = null, { timeoutMs = 30
     ...(agent ? { httpsAgent: agent, proxy: false } : {}),
     signal: AbortSignal.timeout(timeoutMs)
   });
-  if (res.status === 401 || res.status === 403) {
+  // 401 is always a dead cookie. A 403 is too when the call went out directly: it is
+  // only ambiguous through a proxy, where a WAF or the proxy itself can answer 403
+  // and marking the account expired would retire a perfectly good session.
+  if (res.status === 401 || (res.status === 403 && !proxyUrl)) {
     const err = new Error(`The upstream rejected the session cookie (HTTP ${res.status}).`);
     err.code = 'MUSE_AUTH_EXPIRED';
     throw err;

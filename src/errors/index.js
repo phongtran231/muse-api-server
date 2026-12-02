@@ -53,10 +53,13 @@ function classifyUpstreamError(err) {
   const text = raw.split('\n')[0];
   const safe = sanitize(text);
 
-  if (err?.code === 'MUSE_AUTH_EXPIRED' || /\b(401|403)\b|expired|authentication required|rejected the connection|login page|no longer valid/i.test(raw)) {
+  // Only wording that can come from the proxy hop itself. "Forbidden" and a bare 403
+  // also appear when the upstream really did reject the session, so they stay out.
+  const isProxyOrWaf = /\b407\b|proxy|tunnel|CONNECT response/i.test(raw);
+  if (err?.code === 'MUSE_AUTH_EXPIRED' || (!isProxyOrWaf && /\b(401|403)\b|expired|authentication required|rejected the connection|login page|no longer valid/i.test(raw))) {
     return new ApiError(ErrorCodes.UPSTREAM_AUTH_FAILED, { message: `The upstream account credentials were rejected (${safe.replace(/\.$/, '')}).`, cause: err });
   }
-  if (/timed out|timeout|ETIMEDOUT/i.test(raw)) {
+  if (/timed out|timeout|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_CANCELED|no response within/i.test(raw)) {
     return new ApiError(ErrorCodes.UPSTREAM_TIMEOUT, { message: `The upstream AI provider did not respond in time. ${safe}`.trim(), cause: err });
   }
   if (/did not produce/i.test(raw)) {
@@ -75,12 +78,13 @@ function isAccountLevelFailure(apiError) {
 
 /**
  * True when the failure happened on the connection itself (socket dropped, VM
- * waking up, gateway 5xx) rather than inside the model. The request usually
- * never reached the model, so it is safe to retry on a fresh connection.
+ * waking up, proxy unreachable, gateway 5xx) rather than inside the model. The
+ * request usually never reached the model, so it is safe to retry on a fresh
+ * connection without consuming an attempt.
  */
 function isTransportFailure(apiError) {
   if (!apiError || !['upstream_error', 'upstream_timeout'].includes(apiError.code)) return false;
-  return /EPIPE|ECONNRESET|socket hang up|socket is not connected|socket closed|connection to the upstream VM closed|closed before the handshake|handshake timed out|Unexpected server response: 5\d\d/i.test(apiError.message || '');
+  return /EPIPE|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ESOCKETTIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ERR_CANCELED|socket hang up|socket is not connected|socket closed|connection to the upstream VM closed|closed before the handshake|handshake timed out|Unexpected server response: 5\d\d|\b407\b|proxy|tunnel|CONNECT response|no response within/i.test(apiError.message || '');
 }
 
 module.exports = { ApiError, ErrorCodes, classifyUpstreamError, isAccountLevelFailure, isTransportFailure };

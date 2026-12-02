@@ -48,15 +48,19 @@ const PROGRESS_WRITE_INTERVAL_MS = 5000;
 const SWEEP_INTERVAL_MS = 15000;
 const PENDING_COUNT_REFRESH_MS = 2000;
 const ACQUIRE_WAIT_MS = 5000;
-// Extra re-queues allowed for dropped connections (EPIPE, socket closed, VM 502).
-const MAX_TRANSPORT_RETRIES = 3;
+// Extra re-queues allowed for dropped connections (EPIPE, socket closed, proxy failure, VM 502).
+const MAX_TRANSPORT_RETRIES = 4;
 // Typical generation durations used for the progress estimate curve.
 const EXPECTED_DURATION_MS = { image: 45000, video: 150000 };
 
 function proxyCap(type, free, running) {
   if (type === 'chat') return free;
+  const totalProxies = proxyPool.job.list().length;
+  if (!totalProxies) return free;
   const alive = proxyPool.job.aliveCount();
-  if (!proxyPool.job.list().length || !alive) return free;
+  // When a job proxy pool is configured but every proxy is currently dead/disabled,
+  // hold new media claims instead of flooding direct egress and triggering server-IP 429s.
+  if (!alive) return 0;
   // The pool is shared by every node of the deployment, so each node may only take its
   // share of it (ACCOUNT_GROUPS lists them); otherwise three nodes open three times the
   // intended number of connections through the same proxies.
@@ -313,15 +317,16 @@ class Dispatcher extends EventEmitter {
     if (this.ticking || this.stopping || this.draining) return;
     this.ticking = true;
     try {
+      let mediaRunning = this.acquiring.image + this.acquiring.video;
+      for (const ctx of this.running.values()) if (ctx.job.type === 'image' || ctx.job.type === 'video') mediaRunning += 1;
       for (const type of JOB_TYPES) {
         let free = pool.availableSlots(type) - this.acquiring[type];
-        let running = this.acquiring[type];
-        for (const ctx of this.running.values()) if (ctx.job.type === type) running += 1;
-        free = proxyCap(type, free, running);
+        free = proxyCap(type, free, mediaRunning);
         while (free > 0 && !this.stopping) {
           const job = await this._claim(type);
           if (!job) break;
           free -= 1;
+          mediaRunning += 1;
           this._run(job).catch((err) => log.error({ job: job._id, err: err.message }, 'Job runner crashed'));
         }
       }
@@ -412,6 +417,7 @@ class Dispatcher extends EventEmitter {
           timeout,
           signal: ctx.controller.signal,
           maxBytes: config.storage.maxVideoBytes,
+          includeBase64: false,
           onProgress
         })
         : ctx.lease.client.generateImage(prompt, {
@@ -421,6 +427,7 @@ class Dispatcher extends EventEmitter {
           timeout,
           signal: ctx.controller.signal,
           maxBytes: config.storage.maxImageBytes,
+          includeBase64: false,
           onProgress
         });
 
@@ -619,6 +626,18 @@ class Dispatcher extends EventEmitter {
       }).catch(() => null);
       if (res?.matchedCount) {
         log.warn({ job: job._id, retry: (job.transport_retries || 0) + 1, account: lease?.accountId, err: errorInfo.message }, 'Job hit a dropped upstream connection; re-queued without consuming an attempt');
+        return;
+      }
+    }
+
+    // Transient upstream backend overload (503/overloaded): re-queue up to max_attempts
+    // without excluding the account (the account itself is healthy).
+    if (apiError.code === 'upstream_overloaded' && job.attempts < job.max_attempts && !this.stopping) {
+      const res = await Job.updateOne(guard, {
+        $set: { status: 'queued', node_id: null, execution_id: null, account_id: null, progress: 0, progress_text: 'Upstream overloaded; retrying', heartbeat_at: null, last_attempt_error: errorInfo }
+      }).catch(() => null);
+      if (res?.matchedCount) {
+        log.warn({ job: job._id, attempt: job.attempts, err: errorInfo.message }, 'Upstream backend overloaded; job re-queued');
         return;
       }
     }

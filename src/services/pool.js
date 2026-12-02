@@ -46,7 +46,7 @@ const ACCOUNT_SYNC_INTERVAL_MS = 30 * 1000;
 const RETIRE_CHECK_INTERVAL_MS = 5000;
 const RETIRE_MAX_WAIT_MS = 15 * 60 * 1000;
 // After requesting a VM wake over HTTP, it needs a few seconds before the WSS handshake succeeds.
-const VM_WAKE_CONNECT_ATTEMPTS = 4;
+const VM_WAKE_CONNECT_ATTEMPTS = 6;
 // Accounts are balanced on how often they were used in this window, so every
 // account gets a share instead of the few whose VM happens to be awake.
 const RECENT_USE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -1043,20 +1043,25 @@ class AccountPool extends EventEmitter {
       if (force) client.forceRefresh = true;
       return client;
     };
-    // A job proxy that cannot be reached is disabled for 5 min and another one
-    // is tried right away (not a reason to renew the token).
+    // A job proxy that cannot be reached is retried through a different proxy
+    // right away (not a reason to renew the token).
     const connectClient = async () => {
+      const triedJobProxies = new Set();
       for (let attempt = 0; ; attempt += 1) {
+        if (jobProxy) triedJobProxies.add(jobProxy);
         const c = buildClient(false);
         try {
           await c.connect();
           return c;
         } catch (err) {
           this._closeClient(c, 'handshake_failed');
-          if (attempt < 2 && jobProxy && proxyPool.job.reportFailure(jobProxy, err)) {
-            log.warn({ account: entry.id, jobProxy: proxyLabel(jobProxy), err: sanitize(err.message) }, 'Job proxy unreachable; retrying through another proxy');
-            jobProxy = proxyPool.job.pick();
-            continue;
+          if (attempt < 3 && jobProxy && proxyPool.job.reportFailure(jobProxy, err)) {
+            const nextProxy = proxyPool.job.pick({ exclude: triedJobProxies });
+            if (nextProxy) {
+              log.warn({ account: entry.id, jobProxy: proxyLabel(jobProxy), nextProxy: proxyLabel(nextProxy), err: sanitize(err.message) }, 'Job proxy unreachable; retrying through another proxy');
+              jobProxy = nextProxy;
+              continue;
+            }
           }
           throw err;
         }
@@ -1260,8 +1265,9 @@ class AccountPool extends EventEmitter {
 
       if (cred.has_cookie) {
         const remaining = (cred.wss_expires_at || 0) - Date.now();
-        // If expired or expiring within 30 minutes, or status is degraded/expired, or disconnected:
-        if (cred.wss_expired || remaining < 30 * 60 * 1000 || entry.status === 'expired' || entry.status === 'degraded' || !entry.client) {
+        // Only renew when expired/expiring or degraded/expired. A merely disconnected
+        // socket with a valid WSS only needs a plain reconnect (no wake proxy churn).
+        if (cred.wss_expired || remaining < 30 * 60 * 1000 || entry.status === 'expired' || entry.status === 'degraded') {
           log.info({ account: entry.id, remainingMins: Math.round(remaining / 60000) }, 'Keep-alive auto-renewing account WSS from cookie');
           await this.autoRenewAccount(entry).catch((err) => {
             log.warn({ account: entry.id, err: sanitize(err.message) }, 'Keep-alive autoRenewAccount failed');
@@ -1309,27 +1315,44 @@ class AccountPool extends EventEmitter {
       log.info({ account: entry.id, name: entry.doc.name }, 'Auto-renewing WSS URL from attached cookie...');
 
       let result;
-      const proxy = options.proxy !== undefined ? options.proxy : wakeProxy(entry.doc);
-      try {
-        if (options.proxy === undefined) entry.renewedProxy = proxy; // the next _connect uses the same IP
-        result = await fetchWssFromCookie(cred.cookie, proxy, { ...options, proxy });
-      } catch (err) {
-        // The add/wake proxy itself was unreachable: disable it for 5 min (next try picks another).
-        if (proxyPool.reportFailure(proxy, err)) entry.renewedProxy = undefined;
-        if (err.code === 'MUSE_VM_SUSPENDED') {
-          // Not a failure: Meta suspends idle VMs. Woken on demand (see _ensureClient).
-          this._markSleeping(entry);
+      const usesWakePool = !entry.doc.proxy || entry.doc.proxy === 'pool';
+      const triedWakeProxies = new Set();
+      let proxy = options.proxy !== undefined ? options.proxy : wakeProxy(entry.doc);
+      const maxWakeProxyAttempts = usesWakePool ? 3 : 1;
+      for (let attempt = 1; ; attempt += 1) {
+        if (proxy) triedWakeProxies.add(proxy);
+        try {
+          if (options.proxy === undefined) entry.renewedProxy = proxy; // the next _connect uses the same IP
+          result = await fetchWssFromCookie(cred.cookie, proxy, { ...options, proxy });
+          break;
+        } catch (err) {
+          // The add/wake proxy itself was unreachable or blocked: report it and try another wake proxy.
+          const reported = proxyPool.reportFailure?.(proxy, err);
+          if (reported) entry.renewedProxy = undefined;
+          if (err.code === 'MUSE_VM_SUSPENDED') {
+            // Not a failure: Meta suspends idle VMs. Woken on demand (see _ensureClient).
+            this._markSleeping(entry);
+            throw err;
+          }
+          const canRetryProxy = usesWakePool && attempt < maxWakeProxyAttempts && (reported || /403|407|timeout|timed out|ERR_CANCELED|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|tunnel|proxy/i.test(err.message || ''));
+          if (canRetryProxy && typeof proxyPool.pick === 'function') {
+            const nextProxy = proxyPool.pick({ exclude: triedWakeProxies });
+            if (nextProxy && nextProxy !== proxy) {
+              log.warn({ account: entry.id, name: entry.doc.name, proxy: proxyLabel(proxy), nextProxy: proxyLabel(nextProxy), err: sanitize(err.message) }, 'Wake proxy failed during credential renewal; retrying through another wake proxy');
+              proxy = nextProxy;
+              continue;
+            }
+          }
+          log.error({ account: entry.id, name: entry.doc.name, err: sanitize(err.message) }, 'Auto-renewal fetchWssFromCookie failed');
+          if (err.code === 'MUSE_AUTH_EXPIRED' || /invalid session|session expired|login required/i.test(err.message || '')) {
+            entry.cooldownUntil = Number.MAX_SAFE_INTEGER;
+            this._setStatus(entry, 'expired', classifyUpstreamError(err));
+          } else {
+            entry.cooldownUntil = Date.now() + 60000;
+            this._setStatus(entry, 'degraded', classifyUpstreamError(err));
+          }
           throw err;
         }
-        log.error({ account: entry.id, name: entry.doc.name, err: sanitize(err.message) }, 'Auto-renewal fetchWssFromCookie failed');
-        if (err.code === 'MUSE_AUTH_EXPIRED' || /invalid session|session expired|login required/i.test(err.message || '')) {
-          entry.cooldownUntil = Number.MAX_SAFE_INTEGER;
-          this._setStatus(entry, 'expired', classifyUpstreamError(err));
-        } else {
-          entry.cooldownUntil = Date.now() + 60000;
-          this._setStatus(entry, 'degraded', classifyUpstreamError(err));
-        }
-        throw err;
       }
 
       if (!result || !result.wsUrl) {

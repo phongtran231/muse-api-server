@@ -254,7 +254,7 @@ const config = Object.freeze({
 
   jobs: Object.freeze({
     maxPendingGlobal: int('QUEUE_MAX_PENDING', 2000, { min: 1, max: 10000000 }),
-    maxAttempts: int('JOB_MAX_ATTEMPTS', 2, { min: 1, max: 10 }),
+    maxAttempts: int('JOB_MAX_ATTEMPTS', 3, { min: 1, max: 10 }),
     // A reply like "video generation isn't available for this account in your
     // country or region" is retried on another account and does not consume an
     // attempt, so without a cap one prompt the model simply will not make walks
