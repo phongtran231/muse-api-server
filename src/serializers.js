@@ -85,6 +85,8 @@ function serializeAccount(doc, live = null) {
     enabled: doc.enabled,
     status: live?.status || doc.status,
     group: doc.group || '',
+    // The shop line the account came from: the dashboard searches by it.
+    email: doc.metadata?.email || (/@/.test(doc.name || '') ? doc.name : null),
     credential_type: doc.credential_type,
     credential_preview: doc.credential ? maskCredential(doc.credential) : undefined,
     wss_expires_at: iso(doc.wss_expires_at),

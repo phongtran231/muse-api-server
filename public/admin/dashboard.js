@@ -394,6 +394,7 @@ function renderAccountRow(a, index) {
       <td>
         <div class="cell-primary">${escapeHtml(a.name)}</div>
         <div class="font-mono" style="font-size: 11px; color: var(--text-dim);">${escapeHtml(a.id)}</div>
+        ${a.email ? `<div style="font-size: 11px; color: var(--text-dim);">${escapeHtml(a.email)}</div>` : ''}
         ${quotaHtml(a.quota)}
         ${capabilityLimitsHtml(a.capability_limits)}
       </td>
@@ -444,11 +445,32 @@ function ensureAccountsVirtualizer() {
   return accountsVirtualizer;
 }
 
+/** Accounts the table shows: everything, or what the search box matches. */
+function accountsInView() {
+  const q = (document.getElementById('accountSearch')?.value || '').trim().toLowerCase();
+  if (!q) return accountsCache;
+  const terms = q.split(/\s+/);
+  return accountsCache.filter((a) => {
+    const hay = [a.id, a.name, a.email, a.metadata?.email, a.status, a.group].filter(Boolean).join(' ').toLowerCase();
+    return terms.every((t) => hay.includes(t));
+  });
+}
+
 function renderAccountsVirtualRows() {
   const tbody = document.getElementById('accountsTableBody');
   if (!tbody) return;
+  const rows = accountsInView();
+  const info = document.getElementById('accountSearchInfo');
+  if (info) {
+    const q = (document.getElementById('accountSearch')?.value || '').trim();
+    info.textContent = q ? `${rows.length} / ${accountsCache.length} acc khop` : '';
+  }
   if (!accountsCache.length) {
     tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 40px; color: var(--text-dim);">No accounts onboarded yet. Click "Onboard Account" to add one.</td></tr>';
+    return;
+  }
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 40px; color: var(--text-dim);">Khong co acc nao khop voi tu khoa.</td></tr>';
     return;
   }
 
@@ -460,13 +482,13 @@ function renderAccountsVirtualRows() {
 
   const virtualizer = ensureAccountsVirtualizer();
   if (!virtualizer) {
-    tbody.innerHTML = accountsCache.map((a, i) => renderAccountRow(a, i)).join('');
+    tbody.innerHTML = rows.map((a, i) => renderAccountRow(a, i)).join('');
     return;
   }
 
   const virtualItems = virtualizer.getVirtualItems();
   if (!virtualItems.length) {
-    tbody.innerHTML = accountsCache.slice(0, 20).map((a, i) => renderAccountRow(a, i)).join('');
+    tbody.innerHTML = rows.slice(0, 20).map((a, i) => renderAccountRow(a, i)).join('');
     return;
   }
 
@@ -481,12 +503,22 @@ function renderAccountsVirtualRows() {
     ? `<tr class="virtual-spacer" aria-hidden="true"><td colspan="8" style="height: ${paddingBottom}px; padding: 0; border: none;"></td></tr>`
     : '';
 
-  tbody.innerHTML = topSpacer + virtualItems.map((vItem) => renderAccountRow(accountsCache[vItem.index], vItem.index)).join('') + bottomSpacer;
+  tbody.innerHTML = topSpacer + virtualItems.map((vItem) => renderAccountRow(rows[vItem.index], vItem.index)).join('') + bottomSpacer;
 
   tbody.querySelectorAll('tr[data-index]').forEach((row) => {
     virtualizer.measureElement(row);
   });
 }
+
+document.getElementById('accountSearch')?.addEventListener('input', () => {
+  const v = ensureAccountsVirtualizer();
+  if (v) {
+    v.setOptions({ ...v.options, count: accountsInView().length });
+    v._willUpdate();
+    document.getElementById('accountsTableScroll')?.scrollTo({ top: 0 });
+  }
+  renderAccountsVirtualRows();
+});
 
 window.addEventListener('tanstack-virtual-ready', () => {
   if (accountsCache.length) {
@@ -508,7 +540,7 @@ async function loadAccounts() {
 
     const v = ensureAccountsVirtualizer();
     if (v) {
-      v.setOptions({ ...v.options, count: accountsCache.length });
+      v.setOptions({ ...v.options, count: accountsInView().length });
       v._willUpdate();
     }
     renderAccountsVirtualRows();
