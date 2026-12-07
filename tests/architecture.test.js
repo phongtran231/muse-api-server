@@ -2079,3 +2079,41 @@ test('proxyPool.pick supports exclude set and _renewCredential fails over across
   assert.deepEqual(tried, [p1, p2]);
   accPool.stop?.();
 });
+
+test('a direct download refused with 403 is not retried for the same wss URL', async () => {
+  const { MuseClient } = isolated('src/core/client.js');
+  const c = new MuseClient({ cookies: 'test', jobProxy: 'http://p:1', downloadDirect: true });
+  c.wsUrl = 'wss://vm/a';
+  const calls = [];
+  c.close = (reason) => calls.push('close:' + reason);
+  c.connect = async () => {
+    calls.push('connect:' + (c.jobProxy ? 'proxy' : 'direct'));
+    if (!c.jobProxy) { const e = new Error('Upstream VM rejected the connection (HTTP 403)'); e.code = 'MUSE_AUTH_EXPIRED'; throw e; }
+  };
+  assert.equal(await c._switchToDirectForDownload(), false);
+  assert.deepEqual(calls, ['close:download_switch', 'connect:direct', 'connect:proxy']);
+  assert.equal(c.jobProxy, 'http://p:1');
+
+  // Same wss URL: the open proxied socket is kept, no reconnect.
+  calls.length = 0;
+  assert.equal(await c._switchToDirectForDownload(), false);
+  assert.deepEqual(calls, []);
+
+  // Renewed wss URL: direct download is tried again.
+  c.wsUrl = 'wss://vm/b';
+  c.connect = async () => { calls.push('connect:' + (c.jobProxy ? 'proxy' : 'direct')); };
+  assert.equal(await c._switchToDirectForDownload(), true);
+  assert.deepEqual(calls, ['close:download_switch', 'connect:direct']);
+});
+
+test('a direct download that fails for another reason is tried again next time', async () => {
+  const { MuseClient } = isolated('src/core/client.js');
+  const c = new MuseClient({ cookies: 'test', jobProxy: 'http://p:1', downloadDirect: true });
+  c.wsUrl = 'wss://vm/a';
+  let direct = 0;
+  c.close = () => {};
+  c.connect = async () => { if (!c.jobProxy) { direct += 1; throw new Error('connect ETIMEDOUT'); } };
+  await c._switchToDirectForDownload();
+  await c._switchToDirectForDownload();
+  assert.equal(direct, 2);
+});

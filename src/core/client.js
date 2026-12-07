@@ -1088,6 +1088,10 @@ class MuseClient extends EventEmitter {
    */
   async _switchToDirectForDownload() {
     if (!this.downloadDirect || !this.jobProxy || !this.wsUrl) return false;
+    // The VM refused this wss:// URL from the server's own IP before: download through
+    // the open proxied socket instead of closing it for a reconnect that fails again.
+    // A renewed wss:// URL gets a fresh try.
+    if (this.directRefusedWsUrl === this.wsUrl) return false;
     const was = this.jobProxy;
     try {
       this.close('download_switch');
@@ -1096,6 +1100,7 @@ class MuseClient extends EventEmitter {
       return true;
     } catch (err) {
       console.warn('[Muse] Could not reopen the socket for a direct download: ' + err.message);
+      if (err?.code === 'MUSE_AUTH_EXPIRED') this.directRefusedWsUrl = this.wsUrl;
       this.jobProxy = was;
       try { await this.connect(); } catch (e) { /* the caller sees the read fail */ }
       return false;
