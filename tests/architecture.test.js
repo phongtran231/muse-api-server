@@ -2080,33 +2080,31 @@ test('proxyPool.pick supports exclude set and _renewCredential fails over across
   accPool.stop?.();
 });
 
-test('a direct download refused with 403 is not retried for the same wss URL', async () => {
+test('a direct download refused with 403 is retried once, then falls back to the proxy', async () => {
   const { MuseClient } = isolated('src/core/client.js');
+  MuseClient.directRetryDelayMs = 0;
   const c = new MuseClient({ cookies: 'test', jobProxy: 'http://p:1', downloadDirect: true });
   c.wsUrl = 'wss://vm/a';
   const calls = [];
+  let refusals = 2;
   c.close = (reason) => calls.push('close:' + reason);
   c.connect = async () => {
     calls.push('connect:' + (c.jobProxy ? 'proxy' : 'direct'));
-    if (!c.jobProxy) { const e = new Error('Upstream VM rejected the connection (HTTP 403)'); e.code = 'MUSE_AUTH_EXPIRED'; throw e; }
+    if (!c.jobProxy && refusals > 0) { refusals -= 1; const e = new Error('Upstream VM rejected the connection (HTTP 403)'); e.code = 'MUSE_AUTH_EXPIRED'; throw e; }
   };
+  // Refused twice: falls back to the proxied socket.
   assert.equal(await c._switchToDirectForDownload(), false);
-  assert.deepEqual(calls, ['close:download_switch', 'connect:direct', 'connect:proxy']);
+  assert.deepEqual(calls, ['close:download_switch', 'connect:direct', 'close:download_switch_retry', 'connect:direct', 'connect:proxy']);
   assert.equal(c.jobProxy, 'http://p:1');
 
-  // Same wss URL: the open proxied socket is kept, no reconnect.
+  // Refused once (transient): the retry connects directly. Nothing is remembered.
   calls.length = 0;
-  assert.equal(await c._switchToDirectForDownload(), false);
-  assert.deepEqual(calls, []);
-
-  // Renewed wss URL: direct download is tried again.
-  c.wsUrl = 'wss://vm/b';
-  c.connect = async () => { calls.push('connect:' + (c.jobProxy ? 'proxy' : 'direct')); };
+  refusals = 1;
   assert.equal(await c._switchToDirectForDownload(), true);
-  assert.deepEqual(calls, ['close:download_switch', 'connect:direct']);
+  assert.deepEqual(calls, ['close:download_switch', 'connect:direct', 'close:download_switch_retry', 'connect:direct']);
 });
 
-test('a direct download that fails for another reason is tried again next time', async () => {
+test('a direct download that fails for another reason is not retried and is tried again next time', async () => {
   const { MuseClient } = isolated('src/core/client.js');
   const c = new MuseClient({ cookies: 'test', jobProxy: 'http://p:1', downloadDirect: true });
   c.wsUrl = 'wss://vm/a';

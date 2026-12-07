@@ -1088,19 +1088,24 @@ class MuseClient extends EventEmitter {
    */
   async _switchToDirectForDownload() {
     if (!this.downloadDirect || !this.jobProxy || !this.wsUrl) return false;
-    // The VM refused this wss:// URL from the server's own IP before: download through
-    // the open proxied socket instead of closing it for a reconnect that fails again.
-    // A renewed wss:// URL gets a fresh try.
-    if (this.directRefusedWsUrl === this.wsUrl) return false;
     const was = this.jobProxy;
     try {
       this.close('download_switch');
       this.jobProxy = null;
-      await this.connect();
+      try {
+        await this.connect();
+      } catch (err) {
+        // A 403 here is transient: measured on muse3 2026-12-07, 14 of 15 accounts the
+        // VM had just refused connected directly with the same wss:// URL moments later.
+        // One retry after a short pause beats a proxied download (~48 KB/s, 100s+).
+        if (err?.code !== 'MUSE_AUTH_EXPIRED') throw err;
+        this.close('download_switch_retry');
+        await new Promise((r) => setTimeout(r, MuseClient.directRetryDelayMs));
+        await this.connect();
+      }
       return true;
     } catch (err) {
       console.warn('[Muse] Could not reopen the socket for a direct download: ' + err.message);
-      if (err?.code === 'MUSE_AUTH_EXPIRED') this.directRefusedWsUrl = this.wsUrl;
       this.jobProxy = was;
       try { await this.connect(); } catch (e) { /* the caller sees the read fail */ }
       return false;
@@ -2044,6 +2049,8 @@ class MuseClient extends EventEmitter {
 
 // How many sockets were closed, by reason. Read through /admin/api/conn-stats.
 MuseClient.closeReasons = Object.create(null);
+// Pause before the single retry of a direct download reconnect refused with 403.
+MuseClient.directRetryDelayMs = 1500;
 
 /**
  * Asks Meta to resume a VM, as the muse.ai web app does on load and on every
