@@ -116,9 +116,17 @@ function detectUpstreamOverload(text) {
   return OVERLOAD_RE.test(String(text || ''));
 }
 
-/** True when a cap reply is about the WEEKLY allowance (lasts until the quota reset). */
+/**
+ * True when a cap reply is about the WEEKLY allowance (lasts until the quota reset).
+ * Every media prompt says the additional tokens are approved, so the model echoes
+ * "even with the additional tokens approved" in its DAILY-cap replies too; matching
+ * on "additional tokens" benched ~200 inmu accounts until the weekly reset (6 days)
+ * on 2026-12-08 instead of 24h. A reply naming a daily / 24h limit is never weekly.
+ */
 function isWeeklyCap(text) {
-  return /\bweekly\b|per[- ]week|\bfree (allowance|limit|tier|usage)\b|(extra|additional|top-?up) tokens?/i.test(String(text || ''));
+  const t = String(text || '');
+  if (/\b(daily|24[- ]?hours?|today['’]?s?|per[- ]day)\b/i.test(t)) return false;
+  return /\bweekly\b|per[- ]week|\bfree (weekly )?(allowance|limit|tier|usage)\b|\bconfirm (the )?(extra|additional|top-?up) tokens?\b/i.test(t);
 }
 
 /** 'cap' | 'blocked' | null for a text-only model reply to a media request. */

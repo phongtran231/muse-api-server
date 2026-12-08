@@ -1163,6 +1163,21 @@ test('account caps / access refusals pause that capability for 24h; content refu
     "Video is ready — no, I couldn't make it this time. Your video limit has been reached.",
     "The account's video quota is exhausted for now."
   ]) assert.equal(detectAccountLimit(reply), 'cap', reply);
+  // Only the weekly allowance waits for the quota reset; the daily video cap is 24h even
+  // when the model echoes the "additional tokens approved" line of the prompt.
+  const { isWeeklyCap } = isolated('src/services/pool.js', {
+    '../models': { CAPABILITIES: ['chat', 'image', 'video'], Account: { updateOne: async () => ({}) } }
+  });
+  for (const reply of [
+    "I couldn't generate that video — this account has reached its video limit, so retrying now won't help even with the additional tokens approved.",
+    "I couldn't make the video — the account's daily video limit is reached, so trying again now won't help, even with the additional tokens approved.",
+    "Your video limit has been reached, so I can't generate this one right now — retrying won't help, and it's not something the extra tokens can bypass.",
+    "The video couldn't be generated — the account's 24-hour video limit is back on, so no file was produced."
+  ]) assert.equal(isWeeklyCap(reply), false, reply);
+  for (const reply of [
+    "Your free weekly allowance is at 100%, so I can't generate more videos until it resets.",
+    "Free is at 100%, so I want to confirm the extra tokens use with you before generating."
+  ]) assert.equal(isWeeklyCap(reply), true, reply);
   assert.equal(detectAccountLimit('Video generation is not available for your account right now.'), 'blocked');
   assert.equal(detectAccountLimit("Your account doesn't have access to video generation."), 'blocked');
 
