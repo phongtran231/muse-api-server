@@ -41,7 +41,9 @@ API_SERVICES=$(docker compose config --services | grep -E '^api[0-9]*$' | tr '\n
 # DRAIN_WAIT_SECONDS has passed - is its container swapped, so a deploy no longer
 # interrupts live video jobs. The flag is in memory, so the new container claims
 # again as soon as it is up.
-DRAIN_WAIT_SECONDS=${DRAIN_WAIT_SECONDS:-420}
+# 180s covers most videos (p50 ~85s, p90 ~190s). A drained node's accounts sit idle,
+# so a long wait grew the queue during deploys; jobs still running are cut and re-queued.
+DRAIN_WAIT_SECONDS=${DRAIN_WAIT_SECONDS:-180}
 
 node_call() { # <service> <method> <path>
   docker compose exec -T "$1" node -e '
