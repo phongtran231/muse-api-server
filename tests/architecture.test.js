@@ -1157,6 +1157,12 @@ test('account caps / access refusals pause that capability for 24h; content refu
   ]) assert.equal(detectAccountLimit(reply), null, reply);
   assert.equal(detectAccountLimit("You've reached your daily video limit. It resets in about 24 hours."), 'cap');
   assert.equal(detectAccountLimit("I can't make more videos today — you've hit today's limit for video generation."), 'cap');
+  for (const reply of [
+    "Your video limit has been reached, so I can't generate this one right now — retrying won't help until it resets.",
+    'Your video limit for the last 24 hours has been reached, so I can\'t make this one.',
+    "Video is ready — no, I couldn't make it this time. Your video limit has been reached.",
+    "The account's video quota is exhausted for now."
+  ]) assert.equal(detectAccountLimit(reply), 'cap', reply);
   assert.equal(detectAccountLimit('Video generation is not available for your account right now.'), 'blocked');
   assert.equal(detectAccountLimit("Your account doesn't have access to video generation."), 'blocked');
 
