@@ -145,6 +145,7 @@ function list(name, fallback = []) {
 
 const nodeEnv = str('NODE_ENV', 'production');
 const port = int('PORT', 8080, { min: 1, max: 65535 });
+const nodeId = str('NODE_ID', `${os.hostname()}-${process.pid}`);
 
 const config = Object.freeze({
   rootDir: ROOT_DIR,
@@ -160,7 +161,7 @@ const config = Object.freeze({
     corsOrigins: list('CORS_ORIGINS', ['*']),
     jsonBodyLimit: str('JSON_BODY_LIMIT', '40mb'),
     shutdownGraceMs: int('SHUTDOWN_GRACE_MS', 30000, { min: 0, max: 600000 }),
-    nodeId: str('NODE_ID', `${os.hostname()}-${process.pid}`)
+    nodeId
   }),
 
   database: Object.freeze({
@@ -174,7 +175,10 @@ const config = Object.freeze({
     // Secret used to sign media URLs (HMAC-SHA256).
     signingSecret: str('SIGNING_SECRET', undefined, { required: true, minLength: 32 }),
     signedUrlTtlSec: int('SIGNED_URL_TTL_SEC', 7200, { min: 60, max: 30 * 86400 }),
-    metricsToken: str('METRICS_TOKEN', '')
+    metricsToken: str('METRICS_TOKEN', ''),
+    proxySyncToken: str('PROXY_SYNC_TOKEN', ''),
+    serviceId: str('PROXY_SYNC_SERVICE_ID', nodeId),
+    serviceName: str('PROXY_SYNC_SERVICE_NAME', 'Muse API Server')
   }),
 
   rateLimit: Object.freeze({
