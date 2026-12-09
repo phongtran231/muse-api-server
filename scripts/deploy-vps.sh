@@ -86,6 +86,10 @@ for service in $API_SERVICES; do
     sleep 5
     waited=$((waited + 5))
   done
+  # `up -d` leaves the container alone when the image is unchanged (e.g. a CI-only
+  # commit), so the drained node kept running and claimed no jobs: on 2026-12-09 inmu,
+  # muse3 and m2 sat drained with 120-190 jobs queued. Always lift the drain.
+  node_call "$service" POST "/drain?on=0" | grep -q '"draining":false' || echo "Warning: could not lift the drain on $service"
 done
 
 echo "Deployed and healthy ($API_SERVICES): $(git log --oneline -1)"
