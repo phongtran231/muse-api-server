@@ -90,6 +90,11 @@ const JobSchema = new mongoose.Schema(
 
 // Dispatcher claim path: oldest queued job per type; also per-status/type counts.
 JobSchema.index({ status: 1, type: 1, created_at: 1 });
+// Last-hour finished counts in GET /admin/api/capacity (type + status + updated_at).
+// Without it each count scanned every succeeded video job (~800k, 3-5 s), the
+// endpoint took 8-14 s and the proxy worker's monitor (10 s timeout) fell back to
+// one node's numbers and reported a false "account drop".
+JobSchema.index({ type: 1, status: 1, updated_at: -1 });
 // Admin listings (newest first, optionally by status or type) and 24h counts.
 JobSchema.index({ created_at: -1 });
 JobSchema.index({ status: 1, created_at: -1 });
