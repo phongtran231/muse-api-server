@@ -20,6 +20,7 @@ const { dispatcher } = require('./services/dispatcher');
 const { safeEqual } = require('./utils/crypto');
 const { buildOpenApiSpec } = require('./docs/openapi');
 const healthRouter = require('./routes/health');
+const proxySyncRouter = require('./routes/proxySync');
 const v1Router = require('./routes');
 const { ApiError, ErrorCodes } = require('./errors');
 
@@ -53,8 +54,8 @@ function createApp() {
   }));
   app.use(cors({
     origin: config.server.corsOrigins.includes('*') ? '*' : config.server.corsOrigins,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key', 'X-API-Key', 'X-Request-Id'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key', 'X-API-Key', 'X-Request-Id', 'X-Sync-Id', 'X-Sync-Token'],
     exposedHeaders: ['X-Request-Id', 'Retry-After', 'Location', 'RateLimit', 'RateLimit-Policy', 'Idempotent-Replayed'],
     maxAge: 86400
   }));
@@ -113,6 +114,7 @@ function createApp() {
   });
 
   // ---- Versioned API -----------------------------------------------------
+  app.use('/api/v1/proxy-sync', proxySyncRouter);
   app.use('/v1', v1Router);
 
   app.use(notFound);
