@@ -2146,3 +2146,45 @@ test('a direct download that fails for another reason is not retried and is trie
   await c._switchToDirectForDownload();
   assert.equal(direct, 2);
 });
+
+test('background sockets: only accounts that can work get one, within the per-minute connect budget', async () => {
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async () => ({}) }, Job: { find: () => ({ select: () => ({ sort: () => ({ lean: async () => [] }) }) }) }, Setting: {} },
+    './proxyPool': { job: { hasUsable: () => false }, pick: () => null, list: () => [] },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true, type: 'cookie' }), setProxyPoolPicker: () => {}, resolveProxy: (p) => p || null, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': { MuseClient: class {}, fetchWssFromCookie: async () => ({}) }
+  }, '', { AbortSignal });
+  const pool = new mod.AccountPool();
+  const add = (id, doc = {}) => {
+    pool.entries.set(id, {
+      id, removed: false, doc: { _id: id, name: id, enabled: true, capabilities: {}, concurrency: {}, credential: 'hatch_sess=x', ...doc },
+      status: 'online', cooldownUntil: 0, active: { chat: 0, image: 0, video: 0 }, failures: 0, recentUses: { chat: [], image: [], video: [] }, lastUsedAt: 0, readyAt: 0
+    });
+    return pool.entries.get(id);
+  };
+  const later = new Date(Date.now() + 3600e3).toISOString();
+  const ok = add('ok');
+  const capped = add('capped', { capability_limits: { video: { kind: 'cap', until: later }, image: { kind: 'cap', until: later } } });
+  const cooling = add('cooling'); cooling.cooldownUntil = Date.now() + 60e3;
+  const busy = add('busy', { capability_limits: { video: { kind: 'cap', until: later }, image: { kind: 'cap', until: later } } }); busy.active.video = 1;
+  assert.equal(pool._needsSocket(ok), true);
+  assert.equal(pool._needsSocket(capped), false); // bị khoá video + ảnh: không giữ socket
+  assert.equal(pool._needsSocket(cooling), false);
+  assert.equal(pool._needsSocket(busy), true); // đang chạy job thì vẫn giữ
+
+  const connects = [];
+  pool._ensureClient = (e) => { connects.push(e.id); return Promise.resolve({}); };
+  config.pool.backgroundConnectsPerMin = 60;
+  assert.equal(pool._backgroundConnect(capped), false);
+  // Budget 60/phút, burst 10: 10 lần liền được, lần 11 bị chặn; 6 giây sau thêm 6 lượt.
+  const t0 = Date.now();
+  let n = 0;
+  for (let i = 0; i < 15; i += 1) if (pool._backgroundConnect(ok, t0)) n += 1;
+  assert.equal(n, 10);
+  assert.equal(pool._takeConnectBudget(t0 + 6000), true);
+  for (let i = 0; i < 5; i += 1) pool._takeConnectBudget(t0 + 6000);
+  assert.equal(pool._takeConnectBudget(t0 + 6000), false);
+  assert.deepEqual([...new Set(connects)], ['ok']);
+  delete config.pool.backgroundConnectsPerMin;
+  pool.stop?.();
+});

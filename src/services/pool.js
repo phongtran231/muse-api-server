@@ -248,7 +248,8 @@ class AccountPool extends EventEmitter {
     let delay = 0;
     for (const entry of this.entries.values()) {
       if (!entry.doc.enabled) continue;
-      const t = setTimeout(() => this._ensureClient(entry).catch(() => {}), delay);
+      // Only accounts that can work; at most backgroundConnectsPerMin (the rest connect on demand).
+      const t = setTimeout(() => { this._backgroundConnect(entry); }, delay);
       t.unref?.();
       delay += 300;
     }
@@ -462,6 +463,40 @@ class AccountPool extends EventEmitter {
   }
 
   /** Connected, awake and past its warm-up delay: can take a request right now. */
+  /**
+   * Whether a socket is worth keeping open for this account in the background: it has a job
+   * running, or it can take a video/image job now. An account paused for video (24h cap,
+   * region) or image, out of quota, or cooling down gets no keep-alive, no reconnect and no
+   * watchdog recovery; a job that picks it later connects it on demand.
+   */
+  _needsSocket(entry, now = Date.now()) {
+    if (!entry.doc.enabled || entry.removed) return false;
+    if (entry.active.chat + entry.active.image + entry.active.video > 0) return true;
+    if (!this._isHealthy(entry, now)) return false;
+    return this._supports(entry, 'video', now) || this._supports(entry, 'image', now);
+  }
+
+  /** Takes one background-connect token (see config.pool.backgroundConnectsPerMin). */
+  _takeConnectBudget(now = Date.now()) {
+    const perMin = config.pool.backgroundConnectsPerMin;
+    if (!perMin) return true;
+    const burst = Math.min(10, perMin);
+    if (this._connectTokens === undefined) { this._connectTokens = burst; this._connectTokensAt = now; }
+    this._connectTokens = Math.min(burst, this._connectTokens + ((now - this._connectTokensAt) * perMin) / 60000);
+    this._connectTokensAt = now;
+    if (this._connectTokens < 1) { connStats.background_skipped = (connStats.background_skipped || 0) + 1; return false; }
+    this._connectTokens -= 1;
+    return true;
+  }
+
+  /** Background connect: only for accounts that need a socket, within the connect budget. */
+  _backgroundConnect(entry, now = Date.now()) {
+    if (!this._needsSocket(entry, now)) { connStats.background_not_needed = (connStats.background_not_needed || 0) + 1; return false; }
+    if (!this._takeConnectBudget(now)) return false;
+    this._ensureClient(entry).catch(() => {});
+    return true;
+  }
+
   _isLive(entry, now = Date.now()) {
     return Boolean(entry.client?.ws && entry.client.ws.readyState === 1) && !entry.sleeping && !entry.warming && entry.readyAt <= now;
   }
@@ -1220,13 +1255,15 @@ class AccountPool extends EventEmitter {
         }
         return;
       }
+      // An account that cannot take a job now (video/image paused, no quota) stays disconnected.
+      if (!this._needsSocket(entry)) return;
       entry.reconnectAttempts += 1;
       const delay = 3000 * entry.reconnectAttempts;
       log.info({ account: entry.id, delayMs: delay }, 'Connection closed; scheduling keep-warm reconnect');
       if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer);
       entry.reconnectTimer = setTimeout(() => {
         entry.reconnectTimer = null;
-        if (!entry.client && !entry.removed && entry.doc.enabled) this._ensureClient(entry).catch(() => {});
+        if (!entry.client && !entry.removed && entry.doc.enabled) this._backgroundConnect(entry);
       }, delay);
       entry.reconnectTimer.unref?.();
     });
@@ -1279,16 +1316,18 @@ class AccountPool extends EventEmitter {
           entry.cooldownUntil = Number.MAX_SAFE_INTEGER;
           this._setStatus(entry, 'expired', new ApiError(ErrorCodes.UPSTREAM_AUTH_FAILED, { message: 'The wss:// URL expired. Attach a cookie to enable automatic renewal.' }));
         } else {
-          this._ensureClient(entry).catch(() => {});
+          this._backgroundConnect(entry);
         }
         continue;
       }
 
       if (cred.has_cookie) {
+        if (!this._needsSocket(entry)) continue;
         const remaining = (cred.wss_expires_at || 0) - Date.now();
         // Only renew when expired/expiring or degraded/expired. A merely disconnected
         // socket with a valid WSS only needs a plain reconnect (no wake proxy churn).
         if (cred.wss_expired || remaining < 30 * 60 * 1000 || entry.status === 'expired' || entry.status === 'degraded') {
+          if (!this._takeConnectBudget()) continue;
           log.info({ account: entry.id, remainingMins: Math.round(remaining / 60000) }, 'Keep-alive auto-renewing account WSS from cookie');
           await this.autoRenewAccount(entry).catch((err) => {
             log.warn({ account: entry.id, err: sanitize(err.message) }, 'Keep-alive autoRenewAccount failed');
@@ -1297,7 +1336,7 @@ class AccountPool extends EventEmitter {
         }
 
         // Otherwise keep socket warm
-        this._ensureClient(entry).catch(() => {});
+        this._backgroundConnect(entry);
         continue;
       }
     }
@@ -1454,6 +1493,9 @@ class AccountPool extends EventEmitter {
       if (!force && (entry.active.chat + entry.active.image + entry.active.video) > 0) continue;
       // The client is already reconnecting on its own; don't race it with a second connection.
       if (!force && !isExpiredOrDegraded && !isWssExpiring && (entry.connecting || entry.reconnectTimer)) continue;
+      // Accounts that cannot take a job now are not reconnected/renewed in the background
+      // (expired ones still are: that is how a dead cookie gets noticed and reported).
+      if (!force && entry.status !== 'expired' && !this._needsSocket(entry, now)) continue;
 
       // Throttle: don't attempt renewal for the same account more often than every 45s unless forced
       if (!force && entry.lastRenewAttempt && (now - entry.lastRenewAttempt) < 45000) {
@@ -1461,6 +1503,7 @@ class AccountPool extends EventEmitter {
       }
       if (entry.isRenewing) continue;
       if (this._rateLimitRemaining(entry)) continue; // Meta is rate limiting this egress: don't extend the block
+      if (!force && !this._takeConnectBudget(now)) continue; // background connect budget (farm DDoS filter)
 
       // Not connected is not the same as broken: the stored wss:// URL lives about
       // 20 hours, so a plain reconnect reuses the session the upstream already knows.

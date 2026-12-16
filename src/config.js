@@ -249,7 +249,13 @@ const config = Object.freeze({
     warmupMaxInFlight: int('WARMUP_MAX_IN_FLIGHT', 10, { min: 0, max: 100 }),
     warmupReadyDelayMs: int('WARMUP_READY_DELAY_MS', 60000, { min: 0, max: 600000 }),
     warmupRetryMs: int('WARMUP_RETRY_MS', 5 * 60 * 1000, { min: 0, max: 3600000 }),
-    warmupStaggerMs: int('WARMUP_STAGGER_MS', 1500, { min: 0, max: 60000 })
+    warmupStaggerMs: int('WARMUP_STAGGER_MS', 1500, { min: 0, max: 60000 }),
+    // Background connects (keep-alive, reconnect after a close, watchdog recovery) per node per
+    // minute, refilled continuously with a burst of at most 10. Every connection goes out through
+    // the farm proxy nodes, whose datacentre DDoS filter blocked a gateway IP for 5-15 min when it
+    // opened thousands of connections (muse3 2026-12-16: ~30k connects/node in 5h, 95% failed
+    // handshakes). Job connects and warm-ups are not limited. 0 = no limit.
+    backgroundConnectsPerMin: int('BACKGROUND_CONNECTS_PER_MIN', 60, { min: 0, max: 10000 })
   }),
 
   jobs: Object.freeze({
