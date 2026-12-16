@@ -2217,3 +2217,35 @@ test('warm-up only runs while too few live accounts have a free slot', () => {
   for (const k of ['warmupBatchSize', 'warmupMaxInFlight', 'warmupRetryMs', 'warmupStaggerMs', 'warmupMinLiveFree']) delete config.pool[k];
   pool.stop?.();
 });
+
+test('an idle account whose socket closes is left cold (no reconnect); a recently used one reconnects', async () => {
+  const { EventEmitter } = require('node:events');
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async () => ({}) }, Job: { find: () => ({ select: () => ({ sort: () => ({ lean: async () => [] }) }) }) }, Setting: {} },
+    './proxyPool': { job: { hasUsable: () => false }, pick: () => null, list: () => [] },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true, type: 'cookie' }), setProxyPoolPicker: () => {}, resolveProxy: (p) => p || null, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': { MuseClient: class {}, fetchWssFromCookie: async () => ({}) }
+  }, '', { AbortSignal, setTimeout: (fn) => { fn(); return { unref() {} }; } });
+  const pool = new mod.AccountPool();
+  const add = (id, lastUsedAt) => {
+    pool.entries.set(id, {
+      id, removed: false, doc: { _id: id, name: id, enabled: true, capabilities: {}, concurrency: {}, credential: 'hatch_sess=x' },
+      status: 'online', cooldownUntil: 0, active: { chat: 0, image: 0, video: 0 }, failures: 0, recentUses: { chat: [], image: [], video: [] }, lastUsedAt, readyAt: 0, reconnectAttempts: 0
+    });
+    return pool.entries.get(id);
+  };
+  const connects = [];
+  pool._ensureClient = (e) => { connects.push(e.id); return Promise.resolve({}); };
+  const idle = add('idle', Date.now() - 30 * 60e3);
+  const recent = add('recent', Date.now() - 60e3);
+  for (const e of [idle, recent]) {
+    const c = new EventEmitter();
+    e.client = c;
+    pool._attachClientHandlers(e, c);
+    c.emit('close');
+  }
+  assert.deepEqual(connects, ['recent']);
+  assert.equal(idle.likelyAsleep, true);
+  assert.equal(pool._backgroundConnect(idle), false); // keep-alive / watchdog cũng không đánh thức
+  pool.stop?.();
+});

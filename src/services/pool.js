@@ -92,6 +92,8 @@ const CAPABILITY_LIMIT_MS = 24 * 60 * 60 * 1000;
 // produced videos minutes later. Pause them briefly instead of benching for a day,
 // so the pool keeps them instead of silently shrinking.
 const SOFT_CAP_MS = 15 * 60 * 1000;
+// A socket that closes on an account unused for this long is not reconnected (its VM slept).
+const IDLE_RECONNECT_MS = 5 * 60 * 1000;
 // Most soft-capped accounts are still capped when the 15 min end (2026-12-16 on muse1: 2658
 // soft caps on 1202 accounts in 3h, 70% of them capped 2-9 times, each burning a job attempt).
 // A soft cap that lands again within SOFT_CAP_STREAK_MS of the previous one doubles the
@@ -492,6 +494,7 @@ class AccountPool extends EventEmitter {
   /** Background connect: only for accounts that need a socket, within the connect budget. */
   _backgroundConnect(entry, now = Date.now()) {
     if (!this._needsSocket(entry, now)) { connStats.background_not_needed = (connStats.background_not_needed || 0) + 1; return false; }
+    if (entry.likelyAsleep || entry.sleeping) return false; // woken only when a job / warm-up needs it
     if (!this._takeConnectBudget(now)) return false;
     this._ensureClient(entry).catch(() => {});
     return true;
@@ -1104,6 +1107,19 @@ class AccountPool extends EventEmitter {
       }
     }
 
+    // VM known or likely asleep and this connect may wake it: wake first instead of opening a
+    // WebSocket that can only fail with 502 (one wasted connection per cold connect).
+    if (wake && cred.has_cookie && (entry.sleeping || entry.likelyAsleep) && Date.now() - (entry.lastRenewedAt || 0) > 60000) {
+      connStats.prewake = (connStats.prewake || 0) + 1;
+      try {
+        await this._renewCredential(entry, renewOptions);
+        credential = entry.doc.credential;
+        cred = describeCredential(credential);
+      } catch (err) {
+        log.warn({ account: entry.id, err: sanitize(err.message) }, 'Pre-connect wake failed; trying the stored session');
+      }
+    }
+
     // One job proxy per ACCOUNT (same IP across its reconnects); null = direct.
     let jobProxy = proxyPool.job.pickFor(entry.id);
     const buildClient = (force) => {
@@ -1177,6 +1193,7 @@ class AccountPool extends EventEmitter {
     // A token renewed or a VM woken just now: give the VM a minute before it takes work.
     if (Date.now() - (entry.lastRenewedAt || 0) < 120000) this._holdUntilReady(entry);
     entry.sleeping = false;
+    entry.likelyAsleep = false;
     entry.forceRefresh = false;
     entry.reconnectAttempts = 0;
     this._setStatus(entry, 'online');
@@ -1269,6 +1286,15 @@ class AccountPool extends EventEmitter {
       }
       // An account that cannot take a job now (video/image paused, no quota) stays disconnected.
       if (!this._needsSocket(entry)) return;
+      // An idle account's socket closes because its VM went to sleep: reconnecting now only fails
+      // the handshake (a wasted connection through the farm proxies). Leave it cold; a job or the
+      // warm-up (when live accounts run short) connects it with a wake.
+      const busy = entry.active.chat + entry.active.image + entry.active.video > 0;
+      if (!busy && Date.now() - (entry.lastUsedAt || 0) > IDLE_RECONNECT_MS) {
+        entry.likelyAsleep = true;
+        connStats.idle_close_no_reconnect = (connStats.idle_close_no_reconnect || 0) + 1;
+        return;
+      }
       entry.reconnectAttempts += 1;
       const delay = 3000 * entry.reconnectAttempts;
       log.info({ account: entry.id, delayMs: delay }, 'Connection closed; scheduling keep-warm reconnect');
