@@ -2249,3 +2249,16 @@ test('an idle account whose socket closes is left cold (no reconnect); a recentl
   assert.equal(pool._backgroundConnect(idle), false); // keep-alive / watchdog cũng không đánh thức
   pool.stop?.();
 });
+
+test('the 7-day video limit reply (2026-12-16) is a weekly cap, and ends the turn instead of waiting 300s', () => {
+  const pool = require('../src/services/pool.js');
+  const reply = 'Generating your 5-second video of waves crashing on rocks.\n\nNo video was generated — your video limit for the last 7 days has been reached, so I can make a 16:9 keyframe still of the waves hitting the rocks instead.';
+  assert.equal(pool.detectAccountLimit(reply), 'cap');
+  assert.equal(pool.isWeeklyCap(reply), true);
+  assert.equal(pool.isWeeklyCap('Your video limit for the last 24 hours has been reached.'), false);
+  const src = fs.readFileSync(path.join(root, 'src/core/client.js'), 'utf8');
+  const re = new Function(`return ${src.match(/const NO_MEDIA_REPLY_RE = (\/.*\/i);/)[1]}`)();
+  assert.ok(re.test('No video was generated — your video limit for the last 7 days has been reached.'));
+  assert.ok(re.test('I tried, but you can’t bypass that limit. If you’d like, I can make a still image of the scene meanwhile.'));
+  assert.ok(!re.test('Generating your 5-second video of waves crashing on rocks.'));
+});

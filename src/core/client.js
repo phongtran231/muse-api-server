@@ -178,7 +178,10 @@ function collectRefImages(options = {}) {
 // generate that…"), reports a failed generation (e.g. duplicate reference images)
 // or asks a question. Such a turn never produces media, so waiting for it only
 // ends in a timeout. Progress messages ("Generating your clip…") do not match.
-const NO_MEDIA_REPLY_RE = /\b(couldn['’]?t|could not|can['’]?t|cannot|unable to|not able to|wasn['’]?t able|won['’]?t be able|failed|declin\w*|not allowed|against\b.*\bpolic\w*|safer version|instead\b.*\?|would you like|do you want|want me to|let me know)\b/i;
+// "No video was generated — your video limit for the last 7 days has been reached… If you'd like,
+// I can make a still image" (seen 2026-12-16) matched none of the older phrases, so the turn waited
+// out its full 300s and the account was only cooled down briefly and retried over and over.
+const NO_MEDIA_REPLY_RE = /\b(couldn['’]?t|could not|can['’]?t|cannot|unable to|not able to|wasn['’]?t able|won['’]?t be able|failed|declin\w*|not allowed|against\b.*\bpolic\w*|safer version|instead\b.*\?|would you like|do you want|want me to|let me know|if you['’]?d like|no (videos?|images?) (was|were) (generated|created|made)|(limits?|allowance|quota)\b[^.!?\n]{0,40}\b(has been |have been |is |was )?(reached|hit|used up)|upgrade (now|to)\b)/i;
 const NO_MEDIA_REPLY_SETTLE_MS = 15000;
 
 /** Tells the model how attached images map to "[Reference Image n]" tags in the prompt. */

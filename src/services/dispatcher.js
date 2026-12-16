@@ -460,7 +460,10 @@ class Dispatcher extends EventEmitter {
             throw new ApiError(ErrorCodes.CONTENT_NOT_GENERATED, { message: sanitize(result?.error) || undefined });
           }
           // Weekly allowance: paused until Meta's quota reset, not just 24h.
-          const until = limit === 'cap' && isWeeklyCap(reply) ? pool.quotaResetsAt(ctx.lease.accountId) : null;
+          // A 7-day video limit is not lifted by top-up credits: never just the 15 min soft pause.
+          const until = limit === 'cap' && isWeeklyCap(reply)
+            ? (pool.quotaResetsAt(ctx.lease.accountId) || new Date(Date.now() + 24 * 3600e3).toISOString())
+            : null;
           pool.limitCapability(ctx.lease.accountId, job.type, { kind: limit, message: reply, until });
           throw new ApiError(ErrorCodes.ACCOUNT_LIMIT_REACHED, { message: sanitize(result?.error) || undefined });
         }

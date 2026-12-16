@@ -134,7 +134,7 @@ function detectUpstreamOverload(text) {
 function isWeeklyCap(text) {
   const t = String(text || '');
   if (/\b(daily|24[- ]?hours?|today['’]?s?|per[- ]day)\b/i.test(t)) return false;
-  return /\bweekly\b|per[- ]week|\bfree (weekly )?(allowance|limit|tier|usage)\b|\bconfirm (the )?(extra|additional|top-?up) tokens?\b/i.test(t);
+  return /\bweekly\b|per[- ]week|\b(last|past) (7|seven) days\b|\b7[- ]day\b|\bfree (weekly )?(allowance|limit|tier|usage)\b|\bconfirm (the )?(extra|additional|top-?up) tokens?\b/i.test(t);
 }
 
 /** 'cap' | 'blocked' | null for a text-only model reply to a media request. */
