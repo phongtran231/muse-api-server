@@ -2262,3 +2262,16 @@ test('the 7-day video limit reply (2026-12-16) is a weekly cap, and ends the tur
   assert.ok(re.test('I tried, but you can’t bypass that limit. If you’d like, I can make a still image of the scene meanwhile.'));
   assert.ok(!re.test('Generating your 5-second video of waves crashing on rocks.'));
 });
+
+test('non-English final replies end the turn: limit button and trailing widget', () => {
+  const src = fs.readFileSync(path.join(root, 'src/core/client.js'), 'utf8');
+  const widget = new Function(`return ${src.match(/const WIDGET_RE = (\/.*\/);/)[1]}`)();
+  const button = new Function(`return ${src.match(/const LIMIT_BUTTON_RE = (\/.*\/i);/)[1]}`)();
+  assert.ok(widget.test('আমি একবার ভিডিওটি তৈরি করার চেষ্টা করেছি… [[hatch_widget:widget-e409e1a7-3fe6-4670-8c09-2066f8202b45]]'));
+  assert.ok(!widget.test('Making your 9:16 light-switch video — hand press, dark room to warm light.'));
+  assert.ok(button.test('You’ve reached your weekly video generation limit. Upgrade now to create more videos'));
+  const pool = require('../src/services/pool.js');
+  const reply = '이번에는 영상을 만들지 못했어요. 지난 7일간의 영상 한도에 도달해서\n\n[limit button] You’ve reached your weekly video generation limit. Upgrade now to create more videos';
+  assert.equal(pool.detectAccountLimit(reply), 'cap');
+  assert.equal(pool.isWeeklyCap(reply), true);
+});

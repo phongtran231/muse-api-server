@@ -183,6 +183,13 @@ function collectRefImages(options = {}) {
 // out its full 300s and the account was only cooled down briefly and retried over and over.
 const NO_MEDIA_REPLY_RE = /\b(couldn['’]?t|could not|can['’]?t|cannot|unable to|not able to|wasn['’]?t able|won['’]?t be able|failed|declin\w*|not allowed|against\b.*\bpolic\w*|safer version|instead\b.*\?|would you like|do you want|want me to|let me know|if you['’]?d like|no (videos?|images?) (was|were) (generated|created|made)|(limits?|allowance|quota)\b[^.!?\n]{0,40}\b(has been |have been |is |was )?(reached|hit|used up)|upgrade (now|to)\b)/i;
 const NO_MEDIA_REPLY_SETTLE_MS = 15000;
+// Meta answers in the language of the prompt (Korean, Bengali, Spanish...), so the phrases above
+// miss most non-English final replies. Two language-independent signs that a turn is over:
+// - the "You've reached your weekly video generation limit. Upgrade now" button, always English;
+// - a completed reply that ends with a widget (options / confirm / alternative buttons) while no
+//   tool task runs and no media came. A reply that is still working ("Making your video…") has none.
+const LIMIT_BUTTON_RE = /\blimit\b|\bupgrade\b/i;
+const WIDGET_RE = /\[\[hatch_widget:[^\]]+\]\]/;
 
 /** Tells the model how attached images map to "[Reference Image n]" tags in the prompt. */
 // Muse ignores `{type:'image', url}` chat items: the turn never starts and hangs
@@ -1638,7 +1645,19 @@ class MuseClient extends EventEmitter {
               } else if (options.waitForKind && !hasExpectedMedia()) {
                 // Text-only final reply (declined / failed / question): settle, then end the turn without media.
                 const lastText = lastAssistant?.display_text || lastAssistant?.payload?.content || '';
-                const isFinalReply = isAssistantCompleted && !hasActiveToolTask && NO_MEDIA_REPLY_RE.test(lastText);
+                const limitButton = turnEvents.find((ev) => {
+                  const p = ev.payload || ev;
+                  return (p.kind === 'text_with_button' || ev.kind === 'text_with_button') && LIMIT_BUTTON_RE.test(ev.display_text || p.content || p.data?.text || p.text || '');
+                });
+                const isFinalReply = isAssistantCompleted && !hasActiveToolTask
+                  && (NO_MEDIA_REPLY_RE.test(lastText) || WIDGET_RE.test(lastText) || Boolean(limitButton));
+                // The button text names the weekly limit in English: hand it on with the reply so the
+                // account is benched until its quota reset whatever language the model wrote in.
+                if (isFinalReply && limitButton && !fullResponse.includes('[limit button]')) {
+                  const p = limitButton.payload || limitButton;
+                  const btn = String(limitButton.display_text || p.content || p.data?.text || p.text || '').replace(/\s+/g, ' ').slice(0, 200);
+                  fullResponse += `\n\n[limit button] ${btn}`;
+                }
                 if (!isFinalReply) {
                   noMediaReplyText = null;
                 } else if (noMediaReplyText !== currentTurnText) {
