@@ -525,9 +525,21 @@ class AccountPool extends EventEmitter {
    */
   _triggerWarmup(capability) {
     const { warmupBatchSize, warmupMaxInFlight, warmupRetryMs, warmupStaggerMs } = config.pool;
-    const room = Math.min(warmupBatchSize, warmupMaxInFlight - this.warmingCount);
+    let room = Math.min(warmupBatchSize, warmupMaxInFlight - this.warmingCount);
     if (room <= 0 || this.shuttingDown) return;
     const now = Date.now();
+    // Enough live accounts with a free slot: no warm-up (each one is a wake + reconnect).
+    const minLiveFree = config.pool.warmupMinLiveFree || 0;
+    if (minLiveFree) {
+      let liveFree = 0;
+      for (const e of this.entries.values()) {
+        if (this._supports(e, capability, now) && this._isLive(e, now) && this._freeSlots(e, capability, now) > 0) {
+          liveFree += 1;
+          if (liveFree >= minLiveFree) return;
+        }
+      }
+      room = Math.min(room, minLiveFree - liveFree);
+    }
     const candidates = [...this.entries.values()]
       .filter((e) => this._supports(e, capability) && this._isHealthy(e, now) && !this._isLive(e, now) && !this._isWarming(e, now)
         && !e.connecting && !e.isRenewing && now - e.lastWarmupAt >= warmupRetryMs && !this._rateLimitRemaining(e, now))

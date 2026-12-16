@@ -250,6 +250,10 @@ const config = Object.freeze({
     warmupReadyDelayMs: int('WARMUP_READY_DELAY_MS', 60000, { min: 0, max: 600000 }),
     warmupRetryMs: int('WARMUP_RETRY_MS', 5 * 60 * 1000, { min: 0, max: 3600000 }),
     warmupStaggerMs: int('WARMUP_STAGGER_MS', 1500, { min: 0, max: 60000 }),
+    // Warm up cold accounts only while fewer than this many live accounts have a free slot for the
+    // capability. Warming on every request woke ~60 accounts/min per node (each a wake + reconnect
+    // through the farm proxies) while hundreds of live accounts sat idle. 0 = warm on every request.
+    warmupMinLiveFree: int('WARMUP_MIN_LIVE_FREE', 30, { min: 0, max: 10000 }),
     // Background connects (keep-alive, reconnect after a close, watchdog recovery) per node per
     // minute, refilled continuously with a burst of at most 10. Every connection goes out through
     // the farm proxy nodes, whose datacentre DDoS filter blocked a gateway IP for 5-15 min when it

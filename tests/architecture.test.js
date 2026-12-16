@@ -2188,3 +2188,32 @@ test('background sockets: only accounts that can work get one, within the per-mi
   delete config.pool.backgroundConnectsPerMin;
   pool.stop?.();
 });
+
+test('warm-up only runs while too few live accounts have a free slot', () => {
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async () => ({}) }, Job: { find: () => ({ select: () => ({ sort: () => ({ lean: async () => [] }) }) }) }, Setting: {} },
+    './proxyPool': { job: { hasUsable: () => false }, pick: () => null, list: () => [] },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true, type: 'cookie' }), setProxyPoolPicker: () => {}, resolveProxy: (p) => p || null, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': { MuseClient: class {}, fetchWssFromCookie: async () => ({}) }
+  }, '', { AbortSignal });
+  const pool = new mod.AccountPool();
+  const add = (id, live) => {
+    pool.entries.set(id, {
+      id, removed: false, doc: { _id: id, name: id, enabled: true, capabilities: {}, concurrency: {}, credential: 'hatch_sess=x' },
+      status: 'online', cooldownUntil: 0, active: { chat: 0, image: 0, video: 0 }, failures: 0, recentUses: { chat: [], image: [], video: [] }, lastUsedAt: 0, readyAt: 0, lastWarmupAt: 0,
+      client: live ? { ws: { readyState: 1 } } : null
+    });
+  };
+  for (let i = 0; i < 3; i += 1) add(`live${i}`, true);
+  for (let i = 0; i < 20; i += 1) add(`cold${i}`, false);
+  const warmed = [];
+  pool._ensureClient = (e) => { warmed.push(e.id); return new Promise(() => {}); };
+  Object.assign(config.pool, { warmupBatchSize: 10, warmupMaxInFlight: 10, warmupRetryMs: 0, warmupStaggerMs: 0, warmupMinLiveFree: 3 });
+  pool._triggerWarmup('video');
+  assert.equal(pool.warmingCount, 0); // đủ 3 acc nóng còn slot: không warm
+  config.pool.warmupMinLiveFree = 5;
+  pool._triggerWarmup('video');
+  assert.equal(pool.warmingCount, 2); // thiếu 2 -> chỉ warm 2
+  for (const k of ['warmupBatchSize', 'warmupMaxInFlight', 'warmupRetryMs', 'warmupStaggerMs', 'warmupMinLiveFree']) delete config.pool[k];
+  pool.stop?.();
+});
