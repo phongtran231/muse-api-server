@@ -27,6 +27,7 @@ const { logger, sanitize } = require('../logger');
 const proxyPool = require('./proxyPool');
 const { Account, CAPABILITIES, Setting, Job } = require('../models');
 const { MuseClient, fetchWssFromCookie } = require('../core/client');
+const { classifyReply } = require('../core/replyLexicon');
 const { describeCredential, buildHybrid, resolveProxy = (p) => p || null } = require('../core/credentials');
 const { ApiError, ErrorCodes, classifyUpstreamError, isAccountLevelFailure } = require('../errors');
 
@@ -85,7 +86,7 @@ function isUpstreamRateLimited(err) {
 // "You've reached your video limit" and "Your video limit has been reached" (seen
 // 2026-12-08: the second form failed jobs instead of moving them to another account).
 const CAP_RE = /\b(daily|weekly|24[- ]?hours?|today['’]?s?|per[- ]day|per[- ]week)\b[^.!?\n]{0,40}\b(limits?|caps?|quotas?|allowance)\b|\b(reached|hit|used up|exhausted|maxed out|run out of)\b[^.!?\n]{0,40}\b(limits?|caps?|quotas?|allowance|generations?|credits?)\b|\bno (more )?(video |image )?(generations?|credits?) (left|remaining)\b|\b(limits?|caps?|quotas?|allowance)\b[^.!?\n]{0,40}\b(has|have|was|were|is|got) (been |now )?(reached|hit|exhausted|used up|maxed out)\b|\b(limit|quota) (resets?|will reset|refreshes)\b|\bfree (weekly )?(allowance|limit|tier|usage)\b[^.!?\n]{0,30}\b100 ?%|\bconfirm (the )?(extra|additional|top-?up) tokens?\b/i;
-const BLOCKED_RE = /\b(video|image) generation (is |isn['’]t |is not )?(currently )?(not )?(available|enabled|supported|turned on) (for|on|in) (your|this) (account|region|country|plan)\b|\b(your|this) (account|plan) (can['’]?t|cannot|isn['’]t able to|is not able to|doesn['’]t have access to|does not have access to|is not eligible)\b[^.!?\n]{0,40}\b(videos?|images?|generation)\b|\b(don['’]?t|do not) have access to (video|image) generation\b|\b(video|image) generation (has been|is) (disabled|restricted|blocked|paused)\b/i;
+const BLOCKED_RE = /\b(video|image) generation (is |isn['’]t |is not )?(currently )?(not )?(available|enabled|supported|turned on) (for|on|in) (your|this) (account|region|country|plan)\b|\b(your|this) (account|plan) (can['’]?t|cannot|isn['’]t able to|is not able to|doesn['’]t have access to|does not have access to|is not eligible)\b[^.!?\n]{0,40}\b(videos?|images?|generation)\b|\b(don['’]?t|do not) have access to (video|image) generation\b|\b(video|image) generation (has been|is) (disabled|restricted|blocked|paused)\b|\b(video|image) generation\b[^.!?\n]{0,30}\bunavailable\b[^.!?\n]{0,30}\b(for|on|in) (your|this|the|its) (account|country|region)|\bregional restriction\b|\bnot available\b[^.!?\n]{0,40}\b(country|region)\b|\b(country|region)\b[^.!?\n]{0,40}\bnot (available|supported)\b/i;
 const CAPABILITY_LIMIT_MS = 24 * 60 * 60 * 1000;
 // A "you reached your 24h video limit" reply is NOT a hard lock while the account
 // still has top-up credits: verified live on 2026-11-30, three such benched accounts
@@ -99,6 +100,8 @@ const IDLE_RECONNECT_MS = 5 * 60 * 1000;
 // A soft cap that lands again within SOFT_CAP_STREAK_MS of the previous one doubles the
 // pause, up to SOFT_CAP_MAX_MS.
 const SOFT_CAP_MAX_MS = 4 * 60 * 60 * 1000;
+const REFUSAL_STRIKE_WINDOW_MS = 2 * 60 * 60 * 1000;
+const REFUSAL_PAUSE_MS = 60 * 60 * 1000;
 const SOFT_CAP_STREAK_MS = 6 * 60 * 60 * 1000;
 // "video generation isn't available in your country or region" is benched for a day:
 // every job that lands on such an account burns a full attempt before failing. It is not
@@ -133,6 +136,8 @@ function detectUpstreamOverload(text) {
  */
 function isWeeklyCap(text) {
   const t = String(text || '');
+  // Non-English replies: the multilingual lexicon (see core/replyLexicon).
+  if (!/\b(daily|24[- ]?hours?|today['’]?s?|per[- ]day)\b/i.test(t) && classifyReply(t) === 'weekly_cap') return true;
   if (/\b(daily|24[- ]?hours?|today['’]?s?|per[- ]day)\b/i.test(t)) return false;
   return /\bweekly\b|per[- ]week|\b(last|past) (7|seven) days\b|\b7[- ]day\b|\bfree (weekly )?(allowance|limit|tier|usage)\b|\bconfirm (the )?(extra|additional|top-?up) tokens?\b/i.test(t);
 }
@@ -142,6 +147,10 @@ function detectAccountLimit(text) {
   const t = String(text || '');
   if (BLOCKED_RE.test(t)) return 'blocked';
   if (CAP_RE.test(t)) return 'cap';
+  // Meta answers in the prompt's language: fall back to the multilingual lexicon.
+  const kind = classifyReply(t);
+  if (kind === 'region') return 'blocked';
+  if (kind === 'weekly_cap' || kind === 'daily_cap' || kind === 'cap') return 'cap';
   return null;
 }
 
@@ -339,6 +348,27 @@ class AccountPool extends EventEmitter {
   _isCapabilityLimited(entry, capability, now = Date.now()) {
     const until = Date.parse(entry.doc.capability_limits?.[capability]?.until || '') || 0;
     return until > now;
+  }
+
+  /**
+   * Another account produced the video this account had refused: the refusal was about the
+   * account (a limit or region notice in some language), not the prompt. Two such refusals
+   * within 2h pause the account's video for an hour. Only for accounts this node holds.
+   */
+  noteRefusalOthersAccepted(accountId, capability = 'video', now = Date.now()) {
+    const entry = this.entries.get(accountId);
+    if (!entry) return false;
+    entry.refusalStrikes = (entry.refusalStrikes || []).filter((t) => now - t < REFUSAL_STRIKE_WINDOW_MS);
+    entry.refusalStrikes.push(now);
+    log.info({ account: accountId, name: entry.doc.name, strikes: entry.refusalStrikes.length }, 'Account refused a job another account then completed');
+    if (entry.refusalStrikes.length < 2) return false;
+    entry.refusalStrikes = [];
+    this.limitCapability(accountId, capability, {
+      kind: 'cap',
+      message: 'Refused jobs that other accounts then completed (unrecognised limit or region reply).',
+      until: new Date(now + REFUSAL_PAUSE_MS).toISOString(),
+    });
+    return true;
   }
 
   /** When the account's weekly quota resets (future ISO date) or null. */

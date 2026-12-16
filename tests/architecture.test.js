@@ -2275,3 +2275,62 @@ test('non-English final replies end the turn: limit button and trailing widget',
   assert.equal(pool.detectAccountLimit(reply), 'cap');
   assert.equal(pool.isWeeklyCap(reply), true);
 });
+
+test('region refusals worded "unavailable" / "regional restriction" are account blocks', () => {
+  const pool = require('../src/services/pool.js');
+  for (const t of [
+    'Video generation is unavailable for this account in its country/region, so I won\'t retry it.',
+    'Video generation is unavailable for this account as a permanent regional restriction, so I can\'t render this clip.',
+    'Video isn\'t available for this account, so I\'ll make a matching 9:16 still instead. Video generation is not available in this account\'s country.',
+  ]) assert.equal(pool.detectAccountLimit(t), 'blocked', t);
+  assert.equal(pool.detectAccountLimit('I couldn\'t generate that video as written. I can make a close alternative instead.'), null);
+});
+
+test('two refusals that other accounts then completed pause the account for an hour', () => {
+  const mod = isolated('src/services/pool.js', {
+    '../models': { Account: { updateOne: async () => ({}) }, Job: { find: () => ({ select: () => ({ sort: () => ({ lean: async () => [] }) }) }) }, Setting: {} },
+    './proxyPool': { job: { hasUsable: () => false }, pick: () => null, list: () => [] },
+    '../core/credentials': { describeCredential: () => ({ has_cookie: true, type: 'cookie' }), setProxyPoolPicker: () => {}, resolveProxy: (p) => p || null, buildHybrid: (a, b) => `${a}\n${b}`, POOL_PROXY: 'pool' },
+    '../core/client': { MuseClient: class {}, fetchWssFromCookie: async () => ({}) }
+  }, '', { AbortSignal });
+  const pool = new mod.AccountPool();
+  pool.entries.set('a', { id: 'a', removed: false, doc: { _id: 'a', name: 'a', enabled: true, capabilities: {}, concurrency: {} }, status: 'online', cooldownUntil: 0, active: { chat: 0, image: 0, video: 0 }, failures: 0, recentUses: { chat: [], image: [], video: [] }, lastUsedAt: 0, readyAt: 0 });
+  const t0 = Date.now();
+  assert.equal(pool.noteRefusalOthersAccepted('a', 'video', t0), false);
+  assert.equal(pool.noteRefusalOthersAccepted('a', 'video', t0 + 60e3), true);
+  const until = Date.parse(pool.entries.get('a').doc.capability_limits.video.until);
+  assert.ok(Math.abs(until - (t0 + 60e3 + 3600e3)) < 2000);
+  assert.equal(pool.noteRefusalOthersAccepted('missing'), false);
+  pool.stop?.();
+});
+
+test('multilingual reply lexicon: limits, region blocks, refusals, and no false hits on prompt echoes', () => {
+  const { classifyReply } = require('../src/core/replyLexicon.js');
+  const cases = [
+    // real replies from the gateways, 2026-12-16
+    ['이번에는 영상을 만들지 못했어요. 지난 7일간의 영상 한도에 도달해서 검은 갓을 쓴 도깨비 영상은 만들 수 없어요.', 'weekly_cap'],
+    ['نزّلت الصور الأربعة وشفتهم، ولكن ما قدرتش نصايب الفيديو: توليد الفيديو ما متاحش لهاد الحساب في البلد ديالو.', 'region'],
+    ['Генерация видео недоступна в вашей стране или регионе, поэтому сделать этот 10-секундный ролик не получится.', 'region'],
+    ['আমি এখন এই ভিডিওটি তৈরি করতে পারছি না—এই অ্যাকাউন্টের দেশ বা অঞ্চলে ভিডিও জেনারেশন উপলব্ধ নয়।', 'region'],
+    ['ما بدأتش التوليد لأن حد توليد الفيديو لآخر 24 ساعة اتبلّغ عنه النهارده بدري، فلسه مفيش ملف اتعمل.', 'daily_cap'],
+    ['No video was generated — your video limit for the last 7 days has been reached.', 'weekly_cap'],
+    ['Your video limit for the last 24 hours has been reached.', 'daily_cap'],
+    ['這支影片沒辦法生成。 我可以改成一個不同的方向：同樣是明亮室內。', 'refusal'],
+    ['Ese video no se pudo generar así. Como alternativa puedo hacer la misma escena.', 'refusal'],
+    ["Je n'ai pas pu générer cette vidéo telle quelle. Je peux en revanche créer la même scène.", 'refusal'],
+    ['Vi a fotografia — a Alice de casaco rosa ao lado da Rapunzel. Quer que faça essa versão? [[hatch_widget:widget-9994f4b3]]', 'refusal'],
+    ["Confermi l'uso dei token per questa nuova immagine? [[hatch_widget:widget-e493881b]]", 'refusal'],
+    ['Saya dah semak foto rujukan, tetapi video ini tidak dapat dihasilkan kerana penjanaan.', 'refusal'],
+    // prompt echoes and progress messages must stay unclassified
+    ['Making your 9:16 light-switch video — hand press, dark room to warm light, no voice, no text.', null],
+    ['Creating your 5-second countryside train video in 16:9 now.', null],
+    ['Downloading your reference image first, then generating the 10-second clip of a busy market in my country today.', null],
+    ['أحد الأطفال يلعب في الحديقة اليوم مع والدته.', null],
+  ];
+  for (const [text, want] of cases) assert.equal(classifyReply(text), want, text);
+  const pool = require('../src/services/pool.js');
+  assert.equal(pool.detectAccountLimit(cases[1][0]), 'blocked');
+  assert.equal(pool.detectAccountLimit(cases[0][0]), 'cap');
+  assert.equal(pool.isWeeklyCap(cases[0][0]), true);
+  assert.equal(pool.isWeeklyCap(cases[4][0]), false);
+});

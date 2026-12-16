@@ -28,6 +28,7 @@ const { EventEmitter } = require('events');
 const config = require('../config');
 const { logger, sanitize } = require('../logger');
 const { Job, TERMINAL_STATUSES } = require('../models');
+const { classifyReply } = require('../core/replyLexicon');
 const { pool, detectAccountLimit, detectUpstreamOverload, isWeeklyCap } = require('./pool');
 const proxyPool = require('./proxyPool');
 const storage = require('./storage');
@@ -506,6 +507,11 @@ class Dispatcher extends EventEmitter {
         return;
       }
       log.info({ job: job._id, type: job.type, account: ctx.lease.accountId, ms: Date.now() - ctx.startedAt, bytes: result.buffer.length }, 'Job succeeded');
+      // This job was refused by the previous account (unrecognised reply) and another account made it.
+      const refusedBy = (job.excluded_accounts || []).at(-1);
+      if (job.last_attempt_error?.code === 'content_not_generated' && refusedBy && refusedBy !== ctx.lease.accountId) {
+        pool.noteRefusalOthersAccepted(refusedBy, job.type);
+      }
       outputFile = null; // The succeeded job now owns the stored file.
       this._finalize(updated);
     } catch (err) {
@@ -648,6 +654,21 @@ class Dispatcher extends EventEmitter {
     }
 
     const excluded = [...(job.excluded_accounts || []), ...(lease ? [lease.accountId] : [])];
+
+    // A reply without media that matched no known limit / region / refusal wording is retried once
+    // on another account: Meta answers in the prompt's language, and the same prompt is often made
+    // by another account. If that one succeeds, the first account gets a refusal strike (see pool).
+    if (apiError.code === 'content_not_generated' && classifyReply(apiError.message) === null && !(job.excluded_accounts || []).length && lease
+      && job.attempts < job.max_attempts && !this.stopping && pool.hasAlternative(job.type, excluded)) {
+      const res = await Job.updateOne(guard, {
+        $set: { status: 'queued', node_id: null, execution_id: null, account_id: null, progress: 0, progress_text: 'Retrying on another upstream account', heartbeat_at: null, last_attempt_error: errorInfo },
+        $addToSet: { excluded_accounts: lease.accountId }
+      }).catch(() => null);
+      if (res?.matchedCount) {
+        log.warn({ job: job._id, attempt: job.attempts, account: lease.accountId }, 'Reply without media; retrying once on another account');
+        return;
+      }
+    }
 
     // The account hit its cap / may not make this media type: not the prompt's
     // fault, so retry on another account without consuming an attempt.

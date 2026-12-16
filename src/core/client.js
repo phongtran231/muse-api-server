@@ -1,3 +1,4 @@
+const { classifyReply } = require('./replyLexicon');
 require('./polyfill');
 const crypto = require('crypto');
 const axios = require('axios');
@@ -1650,7 +1651,7 @@ class MuseClient extends EventEmitter {
                   return (p.kind === 'text_with_button' || ev.kind === 'text_with_button') && LIMIT_BUTTON_RE.test(ev.display_text || p.content || p.data?.text || p.text || '');
                 });
                 const isFinalReply = isAssistantCompleted && !hasActiveToolTask
-                  && (NO_MEDIA_REPLY_RE.test(lastText) || WIDGET_RE.test(lastText) || Boolean(limitButton));
+                  && (NO_MEDIA_REPLY_RE.test(lastText) || WIDGET_RE.test(lastText) || Boolean(limitButton) || classifyReply(lastText) !== null);
                 // The button text names the weekly limit in English: hand it on with the reply so the
                 // account is benched until its quota reset whatever language the model wrote in.
                 if (isFinalReply && limitButton && !fullResponse.includes('[limit button]')) {
