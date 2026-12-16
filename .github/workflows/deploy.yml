@@ -5,10 +5,10 @@ name: Deploy
 # (/usr/local/bin/muse-deploy: git pull + scripts/deploy-vps.sh, which restarts
 # every api node of the host), so the key cannot open a shell.
 #
-#   inmu   inmu.vn91.net   secrets VPS_HOST   / VPS_USER / VPS_KNOWN_HOSTS
+#   muse1  180.93.36.52    secrets MUSE1_HOST / (root)   / MUSE1_KNOWN_HOSTS
 #   muse3  muse3.vn91.net  secrets MUSE3_HOST / (root)   / MUSE3_KNOWN_HOSTS
 #   m1     m1.klink.lol    secrets M1_HOST    / (root)   / M1_KNOWN_HOSTS
-#   m2     103.116.39.214  secrets M2_HOST    / (root)   / M2_KNOWN_HOSTS  (m2.klink.lol is behind Cloudflare, so SSH uses the IP)
+#   m2     180.93.36.51    secrets M2_HOST    / (root)   / M2_KNOWN_HOSTS  (m2.klink.lol is behind Cloudflare, so SSH uses the IP)
 #
 # A host whose HOST secret is not set is skipped with a warning.
 on:
@@ -25,10 +25,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: inmu
-            host_secret: VPS_HOST
-            user_secret: VPS_USER
-            known_hosts_secret: VPS_KNOWN_HOSTS
+          # muse1 (180.93.36.52). The old inmu host (VPS_*, 103.116.39.111) is retired:
+          # it now runs flow-ultra-api and its muse stack must stay stopped.
+          - target: muse1
+            host_secret: MUSE1_HOST
+            user_secret: MUSE1_USER
+            known_hosts_secret: MUSE1_KNOWN_HOSTS
           - target: muse3
             host_secret: MUSE3_HOST
             user_secret: MUSE3_USER
