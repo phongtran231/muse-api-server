@@ -92,6 +92,12 @@ const CAPABILITY_LIMIT_MS = 24 * 60 * 60 * 1000;
 // produced videos minutes later. Pause them briefly instead of benching for a day,
 // so the pool keeps them instead of silently shrinking.
 const SOFT_CAP_MS = 15 * 60 * 1000;
+// Most soft-capped accounts are still capped when the 15 min end (2026-12-16 on muse1: 2658
+// soft caps on 1202 accounts in 3h, 70% of them capped 2-9 times, each burning a job attempt).
+// A soft cap that lands again within SOFT_CAP_STREAK_MS of the previous one doubles the
+// pause, up to SOFT_CAP_MAX_MS.
+const SOFT_CAP_MAX_MS = 4 * 60 * 60 * 1000;
+const SOFT_CAP_STREAK_MS = 6 * 60 * 60 * 1000;
 // "video generation isn't available in your country or region" is benched for a day:
 // every job that lands on such an account burns a full attempt before failing. It is not
 // always permanent though (on 2026-12-01 the same accounts kept succeeding on another
@@ -372,15 +378,20 @@ class AccountPool extends EventEmitter {
     const soft = !until && ((region && wouldStarve) || (kind === 'cap' && this._hasTopupLeft(entry)));
     // `region` is stored on its own: the message is cut to 300 chars, and the model
     // often says why only near the end, so the phrase is not reliably searchable.
-    const pauseMs = soft ? SOFT_CAP_MS : region ? config.pool.regionPauseMs : CAPABILITY_LIMIT_MS;
-    const limit = { kind, soft: soft || undefined, region: region || undefined, until: new Date(until || Date.now() + pauseMs).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
+    let softMs = SOFT_CAP_MS;
+    const prev = entry.doc.capability_limits?.[capability];
+    if (soft && kind === 'cap' && !region && prev?.soft && prev.kind === 'cap' && Date.now() - (Date.parse(prev.at || '') || 0) < SOFT_CAP_STREAK_MS) {
+      softMs = Math.min(Math.max(Number(prev.pause_ms) || SOFT_CAP_MS, SOFT_CAP_MS) * 2, SOFT_CAP_MAX_MS);
+    }
+    const pauseMs = soft ? softMs : region ? config.pool.regionPauseMs : CAPABILITY_LIMIT_MS;
+    const limit = { kind, soft: soft || undefined, region: region || undefined, pause_ms: soft ? softMs : undefined, until: new Date(until || Date.now() + pauseMs).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
     entry.doc.capability_limits = { ...(entry.doc.capability_limits || {}), [capability]: limit };
     Account.updateOne({ _id: accountId }, { $set: { [`capability_limits.${capability}`]: limit } }).catch((err) => log.warn({ account: accountId, err: err.message }, 'Failed to persist capability limit'));
     log.warn({ account: accountId, name: entry.doc.name, capability, kind, soft, region, topup: entry.doc.quota?.topup_balance ?? null, until: limit.until },
       region
         ? `The upstream refused ${capability} for this account's country or region; resting ${Math.round(pauseMs / 60000)} min (until ${limit.until})`
         : soft
-          ? `Account says it hit its ${capability} limit but still has top-up credits; pausing only ${SOFT_CAP_MS / 60000} min (until ${limit.until})`
+          ? `Account says it hit its ${capability} limit but still has top-up credits; pausing only ${softMs / 60000} min (until ${limit.until})`
           : `Account ${kind === 'cap' ? 'reached its limit' : 'is blocked'} for ${capability}; no ${capability} jobs until ${limit.until}`);
   }
 

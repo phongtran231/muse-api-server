@@ -1849,6 +1849,16 @@ test('a "24h limit" reply only pauses the account briefly while it still has top
   // Hết 15 phút là quay lại pool ngay, thay vì mất cả ngày.
   withTopup.doc.capability_limits.video.until = new Date(Date.now() - 1000).toISOString();
   assert.equal(pool.availableSlots('video'), 1);
+  // Bị cap lại ngay sau đó: nghỉ gấp đôi mỗi lần, tối đa 4 giờ.
+  for (const want of [30, 60, 120, 240, 240]) {
+    pool.limitCapability('a', 'video', { kind: 'cap', message: 'You have reached your video limit for the last 24 hours.' });
+    assert.equal(mins(withTopup.doc.capability_limits.video.until), want);
+  }
+  // Lần cap trước đã quá 6 giờ: quay về 15 phút.
+  withTopup.doc.capability_limits.video.at = new Date(Date.now() - 7 * 3600e3).toISOString();
+  pool.limitCapability('a', 'video', { kind: 'cap', message: 'You have reached your video limit for the last 24 hours.' });
+  assert.equal(mins(withTopup.doc.capability_limits.video.until), 15);
+  withTopup.doc.capability_limits.video.until = new Date(Date.now() - 1000).toISOString();
 
   // Hết credit: giữ nguyên 24 giờ.
   pool.limitCapability('b', 'video', { kind: 'cap', message: 'You have reached your video limit for the last 24 hours.' });
