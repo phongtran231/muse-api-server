@@ -1463,6 +1463,40 @@ class MuseClient extends EventEmitter {
       let noMediaReplySince = 0;
       const callStartTime = Date.now();
       let polling = false;
+      // Diagnostics for a turn that runs into its timeout (the session is deleted afterwards,
+      // so this snapshot is the only record of where the upstream stopped).
+      const diag = { polls: 0, pollErrors: 0, lastPollStatus: null, lastPollAt: 0, turnEvents: [], wsEvents: Object.create(null), lastWsEventAt: 0 };
+      const snapshotTurn = () => {
+        const short = (v, n = 80) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').slice(0, n) : undefined);
+        const evs = diag.turnEvents;
+        const now = Date.now();
+        return {
+          elapsed_s: Math.round((now - callStartTime) / 1000),
+          activity: latestActivityCode,
+          session_completed: sessionCompleted,
+          since_ws_event_s: diag.lastWsEventAt ? Math.round((now - diag.lastWsEventAt) / 1000) : null,
+          since_activity_s: Math.round((now - lastActivityTime) / 1000),
+          polls: diag.polls,
+          poll_errors: diag.pollErrors,
+          last_poll_status: diag.lastPollStatus,
+          since_poll_s: diag.lastPollAt ? Math.round((now - diag.lastPollAt) / 1000) : null,
+          presentations: presentations.length,
+          text_len: fullResponse.length,
+          text_tail: short(fullResponse.slice(-200), 200),
+          ws_events: diag.wsEvents,
+          turn_events: evs.length,
+          last_events: evs.slice(-20).map((ev) => {
+            const p = ev.payload || ev;
+            const d = p.data || ev.data || {};
+            return {
+              e: ev.event_name, r: ev.role, k: p.kind || ev.kind,
+              s: d.status || p.status, ds: d.display_state || d.display_status,
+              tool: d.tool_name || d.name || p.tool_name,
+              t: short(ev.display_text || p.content || d.title || d.error || p.error),
+            };
+          }),
+        };
+      };
 
       const pollHistory = async () => {
         if (isDone) {
@@ -1473,6 +1507,9 @@ class MuseClient extends EventEmitter {
         polling = true;
         try {
           const hRes = await this.sendRequest('GET', `/chat/history?session_id=${streamSessionId}`, null, [], false, null, { signal: options.signal });
+          diag.polls += 1;
+          diag.lastPollStatus = hRes.status;
+          diag.lastPollAt = Date.now();
           if (isDone) return;
           if (hRes.status === 200 && hRes.body) {
             const parsed = JSON.parse(hRes.body);
@@ -1481,6 +1518,7 @@ class MuseClient extends EventEmitter {
             // Find the LAST user message in this session
             const lastUserIdx = evs.map(e => e.role === 'user' || e.event_name === 'message.user').lastIndexOf(true);
             const turnEvents = lastUserIdx !== -1 ? evs.slice(lastUserIdx + 1) : evs;
+            diag.turnEvents = turnEvents;
 
             // Extract any presentations from ALL turn events (including delta.presentation)
             for (const evItem of turnEvents) {
@@ -1614,7 +1652,7 @@ class MuseClient extends EventEmitter {
               finish({}, 'pollHistory_waitForKind_presentation');
             }
           }
-        } catch (e) {} finally { polling = false; }
+        } catch (e) { diag.pollErrors += 1; } finally { polling = false; }
       };
 
       const handleAnyEvent = (ev) => {
@@ -1633,6 +1671,9 @@ class MuseClient extends EventEmitter {
         }
         if (sId === streamSessionId) {
           lastActivityTime = Date.now();
+          diag.lastWsEventAt = lastActivityTime;
+          const name = String(ev?.event || 'unknown');
+          diag.wsEvents[name] = (diag.wsEvents[name] || 0) + 1;
           if (ev?.event === 'sessions.updated') {
             const sess = ev.payload?.session;
             const change = ev.payload?.change;
@@ -1700,7 +1741,9 @@ class MuseClient extends EventEmitter {
       const timeoutMs = options.timeout || defaultTimeout;
       overallTimer = setTimeout(() => {
         const targetName = options.waitForKind === 'video' ? 'Video generation' : (options.waitForKind === 'image' ? 'Image generation' : 'Chat session');
-        fail(new Error(`${targetName} timed out after ${timeoutMs / 1000}s. Please retry.`));
+        const err = new Error(`${targetName} timed out after ${timeoutMs / 1000}s. Please retry.`);
+        try { err.diagnostic = snapshotTurn(); } catch { /* diagnostics only */ }
+        fail(err);
       }, timeoutMs);
 
       const items = [];

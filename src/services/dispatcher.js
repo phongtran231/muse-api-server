@@ -508,6 +508,8 @@ class Dispatcher extends EventEmitter {
     } catch (err) {
       releaseAcquiring();
       const apiError = classifyUpstreamError(err);
+      // Where the upstream stopped when a generation timed out (see MuseClient.chat).
+      if (err?.diagnostic) log.warn({ job: job._id, type: job.type, account: ctx.lease?.accountId, diag: err.diagnostic }, 'Generation timeout snapshot');
       // A database error may have occurred after committing success. Keep the
       // file on ambiguous writes; retention cleanup handles unused metadata.
       if (ctx.lease && !ctx.lease.released) ctx.lease.release(ctx.canceled || this.stopping ? { success: true } : { success: false, error: apiError });
