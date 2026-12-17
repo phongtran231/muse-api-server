@@ -296,8 +296,13 @@ const config = Object.freeze({
       queueTimeoutMs: int('IMAGE_QUEUE_TIMEOUT_MS', 0, { min: 0, max: 86400000 })
     }),
     video: Object.freeze({
+      // Timeout of a clip up to 10s; longer clips get timeoutPerExtraSecondMs more per second.
       timeoutMs: int('VIDEO_TIMEOUT_MS', 300000, { min: 10000, max: 1800000 }),
-      queueTimeoutMs: int('VIDEO_QUEUE_TIMEOUT_MS', 0, { min: 0, max: 86400000 })
+      queueTimeoutMs: int('VIDEO_QUEUE_TIMEOUT_MS', 0, { min: 0, max: 86400000 }),
+      // Muse Video 2 (2026-12-16) makes one clip of up to 30s: a 20s clip took 256s end to
+      // end on m2 (2026-12-17), against 300s for a 10s clip budget. 20s -> 450s, 30s -> 600s.
+      maxDurationSec: int('VIDEO_MAX_DURATION_SEC', 30, { min: 10, max: 30 }),
+      timeoutPerExtraSecondMs: int('VIDEO_TIMEOUT_PER_EXTRA_SEC_MS', 15000, { min: 0, max: 120000 })
     }),
     chatTimeoutMs: int('CHAT_TIMEOUT_MS', 120000, { min: 5000, max: 900000 })
   }),

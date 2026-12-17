@@ -65,7 +65,7 @@ Whether you want to build autonomous AI agents, Telegram/Discord bots, automated
 ### 3. 🎨 3-in-1 Generative AI Engine
 - 💬 **OpenAI-Compatible Chat (`/v1/chat/completions`)**: Low-latency token-by-token SSE streaming, multi-turn conversations pinned to accounts, and reference media attachments.
 - 🖼️ **Photorealistic Image Generation (`/v1/images/generations`)**: High-res Imagine Diffusion (Aspect ratios: `1:1`, `16:9`, `9:16`, `4:3`, `3:2`) with Image-to-Image reference support.
-- 🎬 **Motion Video Synthesis (`/v1/videos/generations`)**: Motion-coherent MP4 video creation (5s standard, 10s extended, 16:9 widescreen, 9:16 vertical reels) with Image-to-Video and synchronous/asynchronous polling.
+- 🎬 **Motion Video Synthesis (`/v1/videos/generations`)**: Motion-coherent MP4 video creation with sound: one continuous clip of 3-30 seconds (Muse Video 2), 16:9 widescreen, 9:16 vertical reels with Image-to-Video and synchronous/asynchronous polling.
 
 ### 4. 🖥️ AI Studio & Non-Blocking Render Queue
 - **Non-Blocking Submission**: Click **"Render Video"** or **"Generate Image"** and continue submitting prompts without waiting 60–90 seconds for each job to complete.

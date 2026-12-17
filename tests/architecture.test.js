@@ -20,7 +20,7 @@ const config = {
   pool: { defaultConcurrency: { chat: 4, image: 2, video: 1 }, chatSlotWaitMs: 0 },
   server: { nodeId: 'test-node', shutdownGraceMs: 0 },
   storage: { allowRemoteUrls: true, maxImageBytes: 20 * 1024 * 1024, maxVideoBytes: 100 * 1024 * 1024, remoteFetchTimeoutMs: 1000 },
-  jobs: { maxPendingGlobal: 2000, maxAttempts: 2, heartbeatStaleMs: 90000, image: { timeoutMs: 1000, queueTimeoutMs: 1000 }, video: { timeoutMs: 1000, queueTimeoutMs: 1000 } },
+  jobs: { maxPendingGlobal: 2000, maxAttempts: 2, heartbeatStaleMs: 90000, image: { timeoutMs: 1000, queueTimeoutMs: 1000 }, video: { timeoutMs: 1000, queueTimeoutMs: 1000, maxDurationSec: 30, timeoutPerExtraSecondMs: 100 } },
   rateLimit: { defaultMaxConcurrentJobs: 20 },
   webhooks: { timeoutMs: 1000, maxAttempts: 5, allowPrivateTargets: true },
   isProduction: false
@@ -2365,4 +2365,22 @@ test('multilingual reply lexicon: limits, region blocks, refusals, and no false 
   assert.equal(pool.detectAccountLimit(cases[0][0]), 'cap');
   assert.equal(pool.isWeeklyCap(cases[0][0]), true);
   assert.equal(pool.isWeeklyCap(cases[4][0]), false);
+});
+
+test('a longer video clip gets a longer timeout; the video route accepts up to VIDEO_MAX_DURATION_SEC', () => {
+  const { jobTimeoutMs } = isolated('src/services/dispatcher.js', {
+    './proxyPool': { job: { aliveCount: () => 1, list: () => [], hasUsable: () => true }, pick: () => null, list: () => [] },
+    './pool': { pool: {}, detectAccountLimit: () => null, detectUpstreamOverload: () => false, isWeeklyCap: () => false },
+    './storage': {}, './webhooks': {}, './chat': {}
+  }, '', { AbortSignal });
+  const base = config.jobs.video.timeoutMs;
+  const per = config.jobs.video.timeoutPerExtraSecondMs;
+  assert.equal(jobTimeoutMs({ type: 'video', params: { duration: 5 } }), base);
+  assert.equal(jobTimeoutMs({ type: 'video', params: { duration: 10 } }), base);
+  assert.equal(jobTimeoutMs({ type: 'video', params: { duration: 20 } }), base + 10 * per);
+  assert.equal(jobTimeoutMs({ type: 'video', params: { duration: 30 } }), base + 20 * per);
+  assert.equal(jobTimeoutMs({ type: 'image', params: {} }), config.jobs.image.timeoutMs);
+  assert.equal(config.jobs.video.maxDurationSec, 30);
+  const route = fs.readFileSync(path.join(root, 'src/routes/videos.js'), 'utf8');
+  assert.match(route, /max\(config\.jobs\.video\.maxDurationSec\)/);
 });

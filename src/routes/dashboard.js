@@ -1236,7 +1236,7 @@ router.post('/api/playground/generate', async (req, res, next) => {
       prompt: prompt.trim(),
       params: {
         aspect_ratio: aspect_ratio || (type === 'video' ? '16:9' : '1:1'),
-        duration: type === 'video' ? (Number(duration) || 5) : undefined,
+        duration: type === 'video' ? Math.min(config.jobs.video.maxDurationSec, Math.max(3, Math.round(Number(duration) || 5))) : undefined,
         response_format: 'url'
       },
       reference,

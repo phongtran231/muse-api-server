@@ -528,7 +528,7 @@ function buildOpenApiSpec() {
             model: { type: 'string' },
             mode: { type: 'string', enum: ['text_to_video', 'image_to_video', 'video_to_video'] },
             aspect_ratio: { type: 'string', enum: ['16:9', '9:16', '1:1'], default: '16:9' },
-            duration: { type: 'integer', minimum: 3, maximum: 10, default: 5, description: 'Seconds.' },
+            duration: { type: 'integer', minimum: 3, maximum: 30, default: 5, description: 'Seconds of one continuous clip (Muse Video 2 makes up to 30s; the server cap is VIDEO_MAX_DURATION_SEC). Longer clips take longer: the job timeout grows by VIDEO_TIMEOUT_PER_EXTRA_SEC_MS per second beyond 10s.' },
             style: { type: 'string', maxLength: 500 },
             negative_prompt: { type: 'string', maxLength: 1000 },
             first_frame_image: ref('ImageURL'),

@@ -54,6 +54,25 @@ const MAX_TRANSPORT_RETRIES = 4;
 // Typical generation durations used for the progress estimate curve.
 const EXPECTED_DURATION_MS = { image: 45000, video: 150000 };
 
+/** Seconds of video a job asks for beyond the 10s every timeout was tuned on. */
+function extraVideoSeconds(job) {
+  if (job.type !== 'video') return 0;
+  return Math.max(0, (Number(job.params?.duration) || 0) - 10);
+}
+
+/** Generation timeout of a job: a longer clip renders and downloads longer (20s took 256s). */
+function jobTimeoutMs(job) {
+  const cfg = config.jobs[job.type];
+  return cfg.timeoutMs + extraVideoSeconds(job) * (cfg.timeoutPerExtraSecondMs || 0);
+}
+
+/** Expected run time for the progress curve, scaled like the timeout. */
+function expectedDurationMs(job) {
+  const base = EXPECTED_DURATION_MS[job.type];
+  const cfg = config.jobs[job.type] || {};
+  return base + extraVideoSeconds(job) * (cfg.timeoutPerExtraSecondMs || 0);
+}
+
 function proxyCap(type, free, running) {
   if (type === 'chat') return free;
   const totalProxies = proxyPool.job.list().length;
@@ -403,7 +422,7 @@ class Dispatcher extends EventEmitter {
       }
 
       const isVideo = job.type === 'video';
-      const timeout = config.jobs[job.type].timeoutMs;
+      const timeout = jobTimeoutMs(job);
       const onProgress = (text) => this._onProgress(ctx, text);
       const call = isVideo
         ? ctx.lease.client.generateVideo(prompt, {
@@ -594,7 +613,7 @@ class Dispatcher extends EventEmitter {
 
   _onProgress(ctx, text) {
     const elapsed = Date.now() - ctx.startedAt;
-    const expected = EXPECTED_DURATION_MS[ctx.job.type];
+    const expected = expectedDurationMs(ctx.job);
     // Asymptotic estimate: approaches 95% but never claims completion.
     const estimate = Math.round(5 + 90 * (1 - Math.exp(-elapsed / expected)));
     ctx.progress = Math.max(ctx.progress, Math.min(95, estimate));
@@ -793,4 +812,4 @@ async function withTimeout(promise, ms, message, controller) {
 const dispatcher = new Dispatcher();
 
 module.exports = {
-  proxyCap, dispatcher, Dispatcher };
+  proxyCap, jobTimeoutMs, dispatcher, Dispatcher };

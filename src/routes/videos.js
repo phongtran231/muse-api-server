@@ -10,6 +10,7 @@
  */
 
 const express = require('express');
+const config = require('../config');
 const { requireScope } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { methodNotAllowed } = require('../middleware/errorHandler');
@@ -28,7 +29,8 @@ const videoRequestSchema = z
     model: z.string().max(64).optional(),
     mode: z.enum(VIDEO_MODES).optional(),
     aspect_ratio: z.enum(VIDEO_ASPECT_RATIOS).default('16:9'),
-    duration: z.number().int().min(3).max(10).default(5),
+    // One continuous clip (Muse Video 2 makes up to 30s); no stitching on our side.
+    duration: z.number().int().min(3).max(config.jobs.video.maxDurationSec).default(5),
     style: z.string().trim().max(500).optional(),
     negative_prompt: z.string().trim().max(1000).optional(),
     first_frame_image: imageUrlSchema.optional(),
