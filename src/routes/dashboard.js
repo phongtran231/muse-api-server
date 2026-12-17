@@ -374,14 +374,16 @@ router.get('/api/overview', async (req, res, next) => {
 router.post('/api/capability-limits/clear', async (req, res, next) => {
   try {
     const capability = String(req.body?.capability || req.query.capability || 'video');
-    const region = String(req.body?.region ?? req.query.region ?? '1') !== '0';
+    // The fan-out below used to send `region` as a JSON boolean: String(false) is not
+    // '0', so ?region=0 lifted only region pauses on the other nodes.
+    const region = !['0', 'false'].includes(String(req.body?.region ?? req.query.region ?? '1').toLowerCase());
     const local = await pool.clearCapabilityLimits({ capability, region });
     if (req.query.local === '1') return res.json({ object: 'capability_limits_cleared_node', ...local });
 
     const urls = Object.entries(config.pool.groupUrls).filter(([group]) => group !== config.pool.group);
     const others = await Promise.all(urls.map(async ([group, url]) => {
       try {
-        const r = await axios.post(`${url}/admin/api/capability-limits/clear?local=1`, { capability, region }, {
+        const r = await axios.post(`${url}/admin/api/capability-limits/clear?local=1&region=${region ? '1' : '0'}`, { capability, region: region ? '1' : '0' }, {
           headers: { 'x-admin-key': config.security.adminApiKey },
           timeout: 30000,
           validateStatus: () => true
