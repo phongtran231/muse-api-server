@@ -1876,6 +1876,38 @@ test('a "24h limit" reply only pauses the account briefly while it still has top
   pool.stop?.();
 });
 
+test('a weekly cap is retried after a day, doubling while still capped, never past the quota reset', () => {
+  const { AccountPool } = isolated('src/services/pool.js', {
+    '../models': { CAPABILITIES: ['chat', 'image', 'video'], Account: { updateOne: async () => ({}) } }
+  });
+  const pool = new AccountPool();
+  const now = Date.now();
+  const H = 3600e3;
+  const entry = { id: 'w', removed: false, status: 'online', cooldownUntil: 0, doc: { name: 'w', enabled: true, capabilities: {}, capability_limits: {}, quota: { resets_at: new Date(now + 5 * 24 * H).toISOString() } } };
+  pool.entries.set('w', entry);
+  const cap = (at) => {
+    const w = pool.weeklyCapUntil('w', 'video', at);
+    pool.limitCapability('w', 'video', { kind: 'cap', message: 'weekly video limit', until: w.until, weekly: true, pauseMs: w.pauseMs });
+    return w;
+  };
+
+  const first = cap(now);
+  assert.equal(first.pauseMs, 24 * H); // not the 5 days until resets_at
+  assert.equal(Date.parse(first.until), now + 24 * H);
+  assert.equal(entry.doc.capability_limits.video.weekly, true);
+
+  const second = cap(now + 24 * H + 60e3); // capped again right after the retry
+  assert.equal(second.pauseMs, 48 * H);
+
+  const third = cap(now + 72 * H + 60e3); // 96h would pass the reset: capped at resets_at
+  assert.equal(Date.parse(third.until), now + 5 * 24 * H);
+
+  // A weekly cap long after the last one starts over at a day.
+  entry.doc.capability_limits = { video: { kind: 'cap', weekly: true, pause_ms: 96 * H, until: new Date(now - 3 * 24 * H).toISOString() } };
+  assert.equal(pool.weeklyCapUntil('w', 'video', now).pauseMs, 24 * H);
+  pool.stop?.();
+});
+
 test('pool.capacity reports this node\'s free video slots and why the rest cannot take a job', () => {
   const mod = isolated('src/services/pool.js', {
     '../models': { Account: { updateOne: async () => ({}) }, Job: {}, Setting: {} },

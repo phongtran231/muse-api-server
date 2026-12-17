@@ -377,6 +377,26 @@ class AccountPool extends EventEmitter {
     return at > Date.now() ? new Date(at).toISOString() : null;
   }
 
+  /**
+   * How long a WEEKLY cap reply benches an account. The upstream says "video limit for
+   * the last 7 days" but the window rolls: accounts told so were generating again ~24h
+   * later (2026-12-17), while waiting for resets_at benched ~3000 accounts per node for
+   * 4-6 days. So retry after config.pool.weeklyCapRetryMs; an account capped again on
+   * that retry waits twice as long, never past its quota reset.
+   */
+  weeklyCapUntil(accountId, capability, now = Date.now()) {
+    const entry = this.entries.get(accountId);
+    const base = config.pool.weeklyCapRetryMs || 24 * 3600e3;
+    const prev = entry?.doc.capability_limits?.[capability];
+    const prevUntil = Date.parse(prev?.until || '') || 0;
+    // Capped again within a day of the previous weekly pause ending: back off.
+    const streak = prev?.weekly && prev.kind === 'cap' && now - prevUntil < 24 * 3600e3;
+    const pauseMs = streak ? Math.max(Number(prev.pause_ms) || base, base) * 2 : base;
+    const resetAt = Date.parse(this.quotaResetsAt(accountId) || '') || 0;
+    const until = resetAt ? Math.min(now + pauseMs, resetAt) : now + pauseMs;
+    return { until: new Date(until).toISOString(), pauseMs };
+  }
+
   /** Accounts that could still take a `capability` job if `entry` were benched now. */
   _usableAfter(entry, capability, now = Date.now()) {
     let n = 0;
@@ -402,7 +422,7 @@ class AccountPool extends EventEmitter {
    * (the upstream keeps serving it); anything else waits CAPABILITY_LIMIT_MS.
    * Persisted, so a restart keeps the pause.
    */
-  limitCapability(accountId, capability, { kind, message = null, until = null } = {}) {
+  limitCapability(accountId, capability, { kind, message = null, until = null, weekly = false, pauseMs: weeklyPauseMs = null } = {}) {
     const entry = this.entries.get(accountId);
     if (!entry) return;
     const region = REGION_RE.test(String(message || ''));
@@ -417,7 +437,7 @@ class AccountPool extends EventEmitter {
       softMs = Math.min(Math.max(Number(prev.pause_ms) || SOFT_CAP_MS, SOFT_CAP_MS) * 2, SOFT_CAP_MAX_MS);
     }
     const pauseMs = soft ? softMs : region ? config.pool.regionPauseMs : CAPABILITY_LIMIT_MS;
-    const limit = { kind, soft: soft || undefined, region: region || undefined, pause_ms: soft ? softMs : undefined, until: new Date(until || Date.now() + pauseMs).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
+    const limit = { kind, soft: soft || undefined, region: region || undefined, weekly: weekly || undefined, pause_ms: soft ? softMs : (weekly && weeklyPauseMs) || undefined, until: new Date(until || Date.now() + pauseMs).toISOString(), message: message ? sanitize(message).slice(0, 300) : null, at: new Date().toISOString() };
     entry.doc.capability_limits = { ...(entry.doc.capability_limits || {}), [capability]: limit };
     Account.updateOne({ _id: accountId }, { $set: { [`capability_limits.${capability}`]: limit } }).catch((err) => log.warn({ account: accountId, err: err.message }, 'Failed to persist capability limit'));
     log.warn({ account: accountId, name: entry.doc.name, capability, kind, soft, region, topup: entry.doc.quota?.topup_balance ?? null, until: limit.until },

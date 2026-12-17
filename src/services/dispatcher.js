@@ -460,12 +460,13 @@ class Dispatcher extends EventEmitter {
             log.warn({ job: job._id, accounts: refusedBefore + 1 }, 'The same prompt was refused by several accounts; treating it as a content refusal, not an account limit');
             throw new ApiError(ErrorCodes.CONTENT_NOT_GENERATED, { message: sanitize(result?.error) || undefined });
           }
-          // Weekly allowance: paused until Meta's quota reset, not just 24h.
-          // A 7-day video limit is not lifted by top-up credits: never just the 15 min soft pause.
-          const until = limit === 'cap' && isWeeklyCap(reply)
-            ? (pool.quotaResetsAt(ctx.lease.accountId) || new Date(Date.now() + 24 * 3600e3).toISOString())
+          // Weekly allowance: the 7-day window rolls, so retry after a day (doubling while
+          // still capped, never past the quota reset) instead of waiting for resets_at.
+          // Top-up credits do not lift it: never just the 15 min soft pause.
+          const weekly = limit === 'cap' && isWeeklyCap(reply)
+            ? pool.weeklyCapUntil(ctx.lease.accountId, job.type)
             : null;
-          pool.limitCapability(ctx.lease.accountId, job.type, { kind: limit, message: reply, until });
+          pool.limitCapability(ctx.lease.accountId, job.type, { kind: limit, message: reply, until: weekly?.until || null, weekly: Boolean(weekly), pauseMs: weekly?.pauseMs });
           throw new ApiError(ErrorCodes.ACCOUNT_LIMIT_REACHED, { message: sanitize(result?.error) || undefined });
         }
         throw new ApiError(ErrorCodes.CONTENT_NOT_GENERATED, { message: sanitize(result?.error) || undefined });

@@ -239,6 +239,8 @@ const config = Object.freeze({
     videoRestMs: int('ACCOUNT_VIDEO_REST_SEC', 90, { min: 0, max: 3600 }) * 1000,
     // How long a country/region refusal sets an account aside.
     regionPauseMs: int('REGION_PAUSE_MIN', 30, { min: 1, max: 1440 }) * 60 * 1000,
+    // First retry after a weekly-cap reply (the 7-day window rolls); doubles while still capped.
+    weeklyCapRetryMs: int('WEEKLY_CAP_RETRY_HOURS', 24, { min: 1, max: 168 }) * 3600 * 1000,
     // Zero keeps chat queued until a slot is free or its caller disconnects.
     chatSlotWaitMs: int('CHAT_SLOT_WAIT_MS', 0, { min: 0, max: 300000 }),
     keepAliveIntervalMs: int('KEEPALIVE_INTERVAL_MIN', 15, { min: 1, max: 1440 }) * 60 * 1000,
