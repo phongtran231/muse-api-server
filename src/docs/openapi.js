@@ -51,8 +51,10 @@ base64-encoding them. Video references (\`reference_video\`, \`video_url.url\`) 
 use a file ID, an HTTP(S) URL, or a base64 data URI.
 
 Image URLs must be reachable by Muse and return a supported image format (JPEG, PNG,
-WEBP, or GIF). Video files are limited to ${Math.round(config.storage.maxVideoBytes / 1048576)} MB
-(MP4, MOV, WEBM) when resolved by this server.
+WEBP, or GIF). Reference videos (MP4, MOV, WEBM) are limited to
+${Math.round(Math.min(config.storage.maxVideoBytes, config.storage.maxReferenceVideoBytes) / 1048576)} MB: they go
+upstream inline and upstream drops larger ones, so a larger file is rejected with
+413 \`payload_too_large\`.
 
 ### Reference images (\`reference_images\`)
 Image and video generation accept \`reference_images\`: an ordered array of objects

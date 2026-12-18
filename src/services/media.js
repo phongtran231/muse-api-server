@@ -20,12 +20,14 @@ const { ApiError, ErrorCodes } = require('../errors');
 
 const DATA_URI_RE = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+)?(;[a-z0-9-]+=[^;,]+)*;base64,(.*)$/is;
 
+// Every video taken in here is a reference for a generation, so it gets the (lower) upstream cap.
 function maxBytesFor(kind) {
-  return kind === 'video' ? config.storage.maxVideoBytes : config.storage.maxImageBytes;
+  if (kind !== 'video') return config.storage.maxImageBytes;
+  return Math.min(config.storage.maxVideoBytes, config.storage.maxReferenceVideoBytes || config.storage.maxVideoBytes);
 }
 
 function humanSize(bytes) {
-  return `${Math.round(bytes / (1024 * 1024))} MB`;
+  return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
 }
 
 /**
@@ -78,7 +80,7 @@ async function fetchRemote(rawUrl, { expectedKind, param }) {
     throw new ApiError(ErrorCodes.REFERENCE_URL_FORBIDDEN, { param });
   }
 
-  const limit = expectedKind ? maxBytesFor(expectedKind) : Math.max(config.storage.maxImageBytes, config.storage.maxVideoBytes);
+  const limit = expectedKind ? maxBytesFor(expectedKind) : Math.max(maxBytesFor('image'), maxBytesFor('video'));
   try {
     const response = await axios.get(url.toString(), {
       responseType: 'arraybuffer',

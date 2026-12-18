@@ -282,7 +282,9 @@ HTTP(S) URLs only; file IDs and data URIs are rejected. The server forwards imag
 URLs to Muse unchanged, without downloading or base64-encoding them. Video references
 can still use uploaded file IDs or data URIs. Image URLs must be publicly reachable
 by Muse while a queued job is running. Remote video URLs must be enabled on the
-server and reachable without authentication.
+server and reachable without authentication. A reference video is sent upstream inline
+and upstream drops it above about 5-7 MB, so it is capped by `MAX_REFERENCE_VIDEO_MB`
+(default 5); a larger one is rejected with `413 payload_too_large` when the job is created.
 
 Both image and video generation use `reference_images`, an ordered array of objects.
 At most 10 image entries are accepted, counting the optional video `first_frame_image`.

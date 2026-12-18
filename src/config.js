@@ -193,6 +193,10 @@ const config = Object.freeze({
     freeHeadroomGb: int('STORAGE_FREE_HEADROOM_GB', 5, { min: 0, max: 10000 }),
     maxImageBytes: int('MAX_IMAGE_MB', 20, { min: 1, max: 200 }) * 1024 * 1024,
     maxVideoBytes: int('MAX_VIDEO_MB', 100, { min: 1, max: 2000 }) * 1024 * 1024,
+    // A reference video goes upstream inline (base64 in one socket message). Upstream drops the socket
+    // (write EPIPE) somewhere between 5 MB and 7 MB of video, so reference videos are capped lower than
+    // other video files; 5 MB is the largest size seen to work (measured 2026-12-18).
+    maxReferenceVideoBytes: int('MAX_REFERENCE_VIDEO_MB', 5, { min: 1, max: 2000 }) * 1024 * 1024,
     allowRemoteUrls: bool('ALLOW_REMOTE_MEDIA_URLS', true),
     remoteFetchTimeoutMs: int('REMOTE_FETCH_TIMEOUT_MS', 20000, { min: 1000, max: 120000 })
   }),
