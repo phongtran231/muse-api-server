@@ -226,6 +226,7 @@ function referenceInstructions(hints) {
     // Character wording, not "lock the face / do not change facial features":
     // likeness-copying language makes Muse refuse more often (deepfake policy).
     if (hint.role === 'first_frame') return `${tag} is the required opening frame; start the video from this image and keep its composition.`;
+    if (hint.role === 'last_frame') return `${tag} is the required closing frame; the video must end on this image, matching its composition.`;
     if (hint.type === 'face') {
       const lock = hint.lock === true ? 'Keep this character looking the same as in this image throughout.' : 'Use it for how this character looks.';
       return `${tag} is a face reference for a character. ${lock}${weight}`;

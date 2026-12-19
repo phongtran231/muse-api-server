@@ -34,6 +34,8 @@ const videoRequestSchema = z
     style: z.string().trim().max(500).optional(),
     negative_prompt: z.string().trim().max(1000).optional(),
     first_frame_image: imageUrlSchema.optional(),
+    // Closing frame: attached after reference_images; the clip should end on it (best effort).
+    last_frame_image: imageUrlSchema.optional(),
     reference_images: referenceImagesSchema.optional(),
     reference_video: referenceSchema.optional(),
     async: z.boolean().default(true),
@@ -41,15 +43,15 @@ const videoRequestSchema = z
     metadata: metadataSchema.optional()
   })
   .strict()
-  .refine((b) => !((b.first_frame_image || b.reference_images) && b.reference_video), {
+  .refine((b) => !((b.first_frame_image || b.last_frame_image || b.reference_images) && b.reference_video), {
     message: 'Provide either reference images or reference_video, not both',
     path: ['reference_video']
   })
-  .refine((b) => (b.first_frame_image ? 1 : 0) + (b.reference_images?.length || 0) <= MAX_REFS, {
+  .refine((b) => (b.first_frame_image ? 1 : 0) + (b.last_frame_image ? 1 : 0) + (b.reference_images?.length || 0) <= MAX_REFS, {
     message: `At most ${MAX_REFS} reference images in total`,
     path: ['reference_images']
   })
-  .refine((b) => !b.mode || b.mode !== 'image_to_video' || b.first_frame_image || b.reference_images?.length, {
+  .refine((b) => !b.mode || b.mode !== 'image_to_video' || b.first_frame_image || b.last_frame_image || b.reference_images?.length, {
     message: 'image_to_video requires at least one reference image',
     path: ['first_frame_image']
   })
@@ -57,7 +59,7 @@ const videoRequestSchema = z
     message: 'video_to_video requires reference_video',
     path: ['reference_video']
   })
-  .refine((b) => b.mode !== 'text_to_video' || !(b.first_frame_image || b.reference_images || b.reference_video), {
+  .refine((b) => b.mode !== 'text_to_video' || !(b.first_frame_image || b.last_frame_image || b.reference_images || b.reference_video), {
     message: 'text_to_video cannot be combined with reference media',
     path: ['mode']
   });
@@ -68,7 +70,8 @@ router
     const body = req.valid.body;
     const referenceImages = [
       ...(body.first_frame_image ? [{ value: body.first_frame_image, param: 'first_frame_image', hint: { type: 'image', role: 'first_frame' } }] : []),
-      ...normalizeReferenceImages(body.reference_images)
+      ...normalizeReferenceImages(body.reference_images),
+      ...(body.last_frame_image ? [{ value: body.last_frame_image, param: 'last_frame_image', hint: { type: 'image', role: 'last_frame' } }] : [])
     ];
     await submitGeneration(req, res, {
       type: 'video',

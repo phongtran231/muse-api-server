@@ -253,6 +253,7 @@ For image-to-video, pass public image URLs directly:
   "mode": "image_to_video",
   "prompt": "Same woman as in the reference, wearing a navy sailor dress. Vertical realistic UGC fashion ad, seven shots with hard cuts. No talking, no on-screen text.",
   "first_frame_image": "https://cdn.example.com/original-face.jpg",
+  "last_frame_image": "https://cdn.example.com/final-pose.jpg",
   "reference_images": [
     {
       "type": "face",
@@ -287,10 +288,12 @@ and upstream drops it above about 5-7 MB, so it is capped by `MAX_REFERENCE_VIDE
 (default 5); a larger one is rejected with `413 payload_too_large` when the job is created.
 
 Both image and video generation use `reference_images`, an ordered array of objects.
-At most 10 image entries are accepted, counting the optional video `first_frame_image`.
-The first-frame image is attached first, followed by `reference_images` in array order.
+At most 10 image entries are accepted, counting the optional video `first_frame_image`
+and `last_frame_image`. The first-frame image is attached first, then `reference_images`
+in array order, then the last-frame image. The clip starts on the first frame and ends on
+the last frame; both are instructions to Muse (best effort), not pixel-exact keyframes.
 Use `[Reference Image n]` in the prompt to identify the n-th attached image.
-Repeated URLs are sent upstream once while retaining all first-frame/face/product
+Repeated URLs are sent upstream once while retaining all first-frame/last-frame/face/product
 instructions. `weight` is between 0 and 1; `lock` is an optional boolean.
 
 | Type | Purpose |

@@ -44,7 +44,7 @@ the \`admin\` scope.
 * Every response includes an \`X-Request-Id\` header; include it when contacting support.
 
 ## Reference media
-Image reference fields (\`first_frame_image\`, \`reference_images[].image\`,
+Image reference fields (\`first_frame_image\`, \`last_frame_image\`, \`reference_images[].image\`,
 \`image_url.url\`) accept only HTTP(S) URLs. File IDs and data URIs are rejected for
 images. The server forwards image URLs to Muse unchanged, without downloading or
 base64-encoding them. Video references (\`reference_video\`, \`video_url.url\`) may still
@@ -65,7 +65,9 @@ shape, proportions, colors, materials, branding, and distinctive details.
 Public image URLs are forwarded unchanged; keep them reachable while queued jobs run.
 The n-th attached image is \`[Reference Image n]\`,
 so a prompt can refer to a person in image 1 holding the product in image 2.
-Videos may also specify \`first_frame_image\`, attached before \`reference_images\`.
+Videos may also specify \`first_frame_image\` (attached before \`reference_images\`) and
+\`last_frame_image\` (attached after them); the clip starts on the first and ends on the last
+(best effort: they are instructions to Muse, not pixel-exact).
 At most 10 image entries total are accepted. Repeated image URLs are attached once,
 retaining all roles. Image references cannot be combined with \`reference_video\`.
 
@@ -534,7 +536,8 @@ function buildOpenApiSpec() {
             style: { type: 'string', maxLength: 500 },
             negative_prompt: { type: 'string', maxLength: 1000 },
             first_frame_image: ref('ImageURL'),
-            reference_images: { type: 'array', items: ref('ReferenceImage'), minItems: 1, maxItems: 10, description: 'Ordered reference images after first_frame_image; at most 10 image entries total.' },
+            last_frame_image: { allOf: [ref('ImageURL')], description: 'Closing frame: the clip should end on this image (best effort). Attached after reference_images.' },
+            reference_images: { type: 'array', items: ref('ReferenceImage'), minItems: 1, maxItems: 10, description: 'Ordered reference images after first_frame_image and before last_frame_image; at most 10 image entries total.' },
             reference_video: ref('Reference'),
             async: { type: 'boolean', default: true },
             webhook_url: { type: 'string', format: 'uri' },
