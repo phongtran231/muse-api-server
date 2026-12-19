@@ -193,10 +193,15 @@ const config = Object.freeze({
     freeHeadroomGb: int('STORAGE_FREE_HEADROOM_GB', 5, { min: 0, max: 10000 }),
     maxImageBytes: int('MAX_IMAGE_MB', 20, { min: 1, max: 200 }) * 1024 * 1024,
     maxVideoBytes: int('MAX_VIDEO_MB', 100, { min: 1, max: 2000 }) * 1024 * 1024,
-    // A reference video goes upstream inline (base64 in one socket message). Upstream drops the socket
-    // (write EPIPE) somewhere between 5 MB and 7 MB of video, so reference videos are capped lower than
-    // other video files; 5 MB is the largest size seen to work (measured 2026-12-18).
-    maxReferenceVideoBytes: int('MAX_REFERENCE_VIDEO_MB', 5, { min: 1, max: 2000 }) * 1024 * 1024,
+    // Reference videos of a video generation are written into the account's sandbox in 256 KB
+    // /fs/write chunks (client.uploadReferenceVideos), so they are not bound by the socket message
+    // size. Upload runs through the job proxy: 13 MB took 23-48s (2026-12-19); the job timeout grows
+    // by VIDEO_TIMEOUT_PER_REF_MB_MS per MB.
+    maxReferenceVideoBytes: int('MAX_REFERENCE_VIDEO_MB', 20, { min: 1, max: 2000 }) * 1024 * 1024,
+    maxReferenceVideos: int('MAX_REFERENCE_VIDEOS', 3, { min: 1, max: 10 }),
+    // A video attached to a chat message still goes upstream inline (base64 in one socket message).
+    // Upstream drops the socket (write EPIPE) between 5 MB and 7 MB; 5 MB is the largest seen to work.
+    maxInlineVideoBytes: int('MAX_INLINE_VIDEO_MB', 5, { min: 1, max: 2000 }) * 1024 * 1024,
     allowRemoteUrls: bool('ALLOW_REMOTE_MEDIA_URLS', true),
     remoteFetchTimeoutMs: int('REMOTE_FETCH_TIMEOUT_MS', 20000, { min: 1000, max: 120000 })
   }),
@@ -306,7 +311,9 @@ const config = Object.freeze({
       // Muse Video 2 (2026-12-16) makes one clip of up to 30s: a 20s clip took 256s end to
       // end on m2 (2026-12-17), against 300s for a 10s clip budget. 20s -> 450s, 30s -> 600s.
       maxDurationSec: int('VIDEO_MAX_DURATION_SEC', 30, { min: 10, max: 30 }),
-      timeoutPerExtraSecondMs: int('VIDEO_TIMEOUT_PER_EXTRA_SEC_MS', 15000, { min: 0, max: 120000 })
+      timeoutPerExtraSecondMs: int('VIDEO_TIMEOUT_PER_EXTRA_SEC_MS', 15000, { min: 0, max: 120000 }),
+      // Extra job time per MB of reference video, for the upload into the sandbox.
+      timeoutPerReferenceMbMs: int('VIDEO_TIMEOUT_PER_REF_MB_MS', 4000, { min: 0, max: 60000 })
     }),
     chatTimeoutMs: int('CHAT_TIMEOUT_MS', 120000, { min: 5000, max: 900000 })
   }),

@@ -64,7 +64,10 @@ function serializeJob(doc) {
       image_urls: doc.reference?.image_urls || [],
       image_file_id: doc.reference?.image_file_id || null,
       image_file_ids: doc.reference?.image_file_ids?.length ? doc.reference.image_file_ids : (doc.reference?.image_file_id ? [doc.reference.image_file_id] : []),
-      ...(doc.type === 'video' ? { video_file_id: doc.reference?.video_file_id || null } : {})
+      ...(doc.type === 'video' ? {
+        video_file_id: doc.reference?.video_file_id || null,
+        video_file_ids: doc.reference?.video_file_ids?.length ? doc.reference.video_file_ids : (doc.reference?.video_file_id ? [doc.reference.video_file_id] : [])
+      } : {})
     },
     output,
     error: doc.error?.code ? { code: doc.error.code, message: doc.error.message } : null,

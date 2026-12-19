@@ -89,7 +89,8 @@ async function resolveAttachments(message, apiKeyId) {
 
   const items = images.map((img) => ({ type: 'image', url: img.url }));
   for (const vid of videos) {
-    const doc = await media.resolveReference(vid.url, { expectedKind: 'video', apiKeyId, param: vid.param });
+    // Chat attachments still travel inline in one socket message, hence the lower cap.
+    const doc = await media.resolveReference(vid.url, { expectedKind: 'video', apiKeyId, param: vid.param, maxBytes: Math.min(config.storage.maxInlineVideoBytes, media.maxBytesFor('video')) });
     const payload = await media.toUpstreamPayload(doc);
     items.push({ type: 'file', mime_type: payload.mime_type, data_base64: payload.data_base64, filename: payload.filename });
   }

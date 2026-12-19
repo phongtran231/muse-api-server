@@ -47,14 +47,25 @@ the \`admin\` scope.
 Image reference fields (\`first_frame_image\`, \`last_frame_image\`, \`reference_images[].image\`,
 \`image_url.url\`) accept only HTTP(S) URLs. File IDs and data URIs are rejected for
 images. The server forwards image URLs to Muse unchanged, without downloading or
-base64-encoding them. Video references (\`reference_video\`, \`video_url.url\`) may still
-use a file ID, an HTTP(S) URL, or a base64 data URI.
+base64-encoding them. Video references (\`reference_video\`, \`reference_videos[]\`,
+\`video_url.url\`) may still use a file ID, an HTTP(S) URL, or a base64 data URI.
 
 Image URLs must be reachable by Muse and return a supported image format (JPEG, PNG,
-WEBP, or GIF). Reference videos (MP4, MOV, WEBM) are limited to
-${Math.round(Math.min(config.storage.maxVideoBytes, config.storage.maxReferenceVideoBytes) / 1048576)} MB: they go
-upstream inline and upstream drops larger ones, so a larger file is rejected with
-413 \`payload_too_large\`.
+WEBP, or GIF). Reference videos (MP4, MOV, WEBM) of a video generation are limited to
+${Math.round(Math.min(config.storage.maxVideoBytes, config.storage.maxReferenceVideoBytes) / 1048576)} MB each; a larger file is
+rejected with 413 \`payload_too_large\`. They are uploaded into the Muse workspace before the
+job starts, which adds a few seconds per MB to the job. A video attached to a chat message
+(\`video_url\`) still goes upstream inline and is limited to
+${Math.round(Math.min(config.storage.maxVideoBytes, config.storage.maxReferenceVideoBytes, config.storage.maxInlineVideoBytes) / 1048576)} MB.
+
+### Reference videos (\`reference_videos\`)
+Video generation accepts one \`reference_video\` or an ordered \`reference_videos\` array of up to
+${config.storage.maxReferenceVideos} videos (not both). The n-th video is \`[Reference Video n]\`, so a prompt can
+say "the character from [Reference Video 1] dancing like in [Reference Video 2]". Without such
+instructions Muse uses them for motion, camera work, style and content (best effort).
+Reference videos can be combined with \`reference_images\` and the frame images.
+A request body is limited to ${config.server.jsonBodyLimit}, so send large videos as HTTP(S) URLs or file IDs
+(\`POST /v1/files\`) rather than base64 data URIs.
 
 ### Reference images (\`reference_images\`)
 Image and video generation accept \`reference_images\`: an ordered array of objects
@@ -69,14 +80,15 @@ Videos may also specify \`first_frame_image\` (attached before \`reference_image
 \`last_frame_image\` (attached after them); the clip starts on the first and ends on the last
 (best effort: they are instructions to Muse, not pixel-exact).
 At most 10 image entries total are accepted. Repeated image URLs are attached once,
-retaining all roles. Image references cannot be combined with \`reference_video\`.
+retaining all roles.
 
 Migration: \`refs\` and \`reference_image\` are no longer accepted by generation
 endpoints; use \`reference_images: [{"type":"image","image":"https://..."}]\`.
 
 ### Video controls
 \`mode\` is inferred when omitted. \`image_to_video\` requires an image;
-\`video_to_video\` requires \`reference_video\`; \`text_to_video\` accepts no references.
+\`video_to_video\` requires \`reference_video\` or \`reference_videos\` (inferred whenever a
+reference video is present); \`text_to_video\` accepts no references.
 The chat-based upstream receives first-frame, face/product lock, weight, style and
 \`negative_prompt\` as best-effort prompt instructions, not native conditioning
 controls. \`model\` is a stored client label and does not select an upstream model.
@@ -539,6 +551,7 @@ function buildOpenApiSpec() {
             last_frame_image: { allOf: [ref('ImageURL')], description: 'Closing frame: the clip should end on this image (best effort). Attached after reference_images.' },
             reference_images: { type: 'array', items: ref('ReferenceImage'), minItems: 1, maxItems: 10, description: 'Ordered reference images after first_frame_image and before last_frame_image; at most 10 image entries total.' },
             reference_video: ref('Reference'),
+            reference_videos: { type: 'array', items: ref('Reference'), minItems: 1, maxItems: config.storage.maxReferenceVideos, description: 'Ordered reference videos ([Reference Video n]); instead of reference_video. Can be combined with reference images.' },
             async: { type: 'boolean', default: true },
             webhook_url: { type: 'string', format: 'uri' },
             metadata: ref('Metadata')

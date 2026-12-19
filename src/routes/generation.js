@@ -63,16 +63,18 @@ async function submitGeneration(req, res, { type, sync, params, references, onSu
     await dispatcher.assertCanEnqueue(type, apiKey);
     const webhookUrl = config.webhooks.enabled && body.webhook_url ? webhook.validateWebhookUrl(body.webhook_url) : null;
 
-    const reference = { image_urls: [], image_file_id: null, image_file_ids: [], video_file_id: null };
+    const reference = { image_urls: [], image_file_id: null, image_file_ids: [], video_file_id: null, video_file_ids: [] };
     // Order matters: element n becomes [Reference Image n] in the upstream prompt.
     const images = references.images || [];
     for (let i = 0; i < images.length; i += 1) {
       reference.image_urls.push(images[i]);
     }
-    if (references.video) {
-      const doc = await media.resolveReference(references.video, { expectedKind: 'video', apiKeyId: apiKey._id, param: 'reference_video' });
-      reference.video_file_id = doc._id;
+    // Order matters too: element n becomes [Reference Video n]. video_file_id mirrors the first.
+    for (const video of references.videos || []) {
+      const doc = await media.resolveReference(video.value, { expectedKind: 'video', apiKeyId: apiKey._id, param: video.param });
+      reference.video_file_ids.push(doc._id);
     }
+    reference.video_file_id = reference.video_file_ids[0] || null;
 
     const created = await dispatcher.createJob({
       apiKey,

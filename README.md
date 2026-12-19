@@ -277,15 +277,25 @@ For image-to-video, pass public image URLs directly:
 
 `mode` accepts `text_to_video`, `image_to_video`, or `video_to_video`; when omitted,
 it is inferred from the references. Image-to-video requires an image, and
-video-to-video requires `reference_video`. Images and video references cannot be
-combined; text-to-video accepts no reference media. Image reference fields accept
+video-to-video requires `reference_video` or `reference_videos` and is inferred whenever a
+reference video is present. Images and videos can be combined; text-to-video accepts no
+reference media. Image reference fields accept
 HTTP(S) URLs only; file IDs and data URIs are rejected. The server forwards image
 URLs to Muse unchanged, without downloading or base64-encoding them. Video references
 can still use uploaded file IDs or data URIs. Image URLs must be publicly reachable
 by Muse while a queued job is running. Remote video URLs must be enabled on the
-server and reachable without authentication. A reference video is sent upstream inline
-and upstream drops it above about 5-7 MB, so it is capped by `MAX_REFERENCE_VIDEO_MB`
-(default 5); a larger one is rejected with `413 payload_too_large` when the job is created.
+server and reachable without authentication.
+
+Reference videos: send one `reference_video`, or an ordered `reference_videos` array of up
+to `MAX_REFERENCE_VIDEOS` (default 3); the n-th is `[Reference Video n]` in the prompt.
+Each is capped by `MAX_REFERENCE_VIDEO_MB` (default 20); a larger one is rejected with
+`413 payload_too_large` when the job is created. They are written into the account's
+sandbox in 256 KB chunks before the turn (about 2-4 s per MB through the job proxy; the job
+timeout grows by `VIDEO_TIMEOUT_PER_REF_MB_MS` per MB) and deleted when the job ends.
+The JSON body is limited by `JSON_BODY_LIMIT` (default 40mb), so send large videos as URLs
+or file IDs rather than base64 data URIs.
+A video attached to a chat message still goes upstream inline, where upstream drops the
+socket above about 5-7 MB, so it is capped by `MAX_INLINE_VIDEO_MB` (default 5).
 
 Both image and video generation use `reference_images`, an ordered array of objects.
 At most 10 image entries are accepted, counting the optional video `first_frame_image`

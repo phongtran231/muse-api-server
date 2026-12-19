@@ -37,15 +37,17 @@ const videoRequestSchema = z
     // Closing frame: attached after reference_images; the clip should end on it (best effort).
     last_frame_image: imageUrlSchema.optional(),
     reference_images: referenceImagesSchema.optional(),
+    // One video, or several in reference_videos ([Reference Video n] in the prompt).
     reference_video: referenceSchema.optional(),
+    reference_videos: z.array(referenceSchema).min(1).max(config.storage.maxReferenceVideos).optional(),
     async: z.boolean().default(true),
     webhook_url: z.string().max(2048).optional(),
     metadata: metadataSchema.optional()
   })
   .strict()
-  .refine((b) => !((b.first_frame_image || b.last_frame_image || b.reference_images) && b.reference_video), {
-    message: 'Provide either reference images or reference_video, not both',
-    path: ['reference_video']
+  .refine((b) => !(b.reference_video && b.reference_videos), {
+    message: 'Provide either reference_video or reference_videos, not both',
+    path: ['reference_videos']
   })
   .refine((b) => (b.first_frame_image ? 1 : 0) + (b.last_frame_image ? 1 : 0) + (b.reference_images?.length || 0) <= MAX_REFS, {
     message: `At most ${MAX_REFS} reference images in total`,
@@ -55,11 +57,11 @@ const videoRequestSchema = z
     message: 'image_to_video requires at least one reference image',
     path: ['first_frame_image']
   })
-  .refine((b) => !b.mode || b.mode !== 'video_to_video' || b.reference_video, {
-    message: 'video_to_video requires reference_video',
+  .refine((b) => !b.mode || b.mode !== 'video_to_video' || b.reference_video || b.reference_videos, {
+    message: 'video_to_video requires reference_video or reference_videos',
     path: ['reference_video']
   })
-  .refine((b) => b.mode !== 'text_to_video' || !(b.first_frame_image || b.last_frame_image || b.reference_images || b.reference_video), {
+  .refine((b) => b.mode !== 'text_to_video' || !(b.first_frame_image || b.last_frame_image || b.reference_images || b.reference_video || b.reference_videos), {
     message: 'text_to_video cannot be combined with reference media',
     path: ['mode']
   });
@@ -73,12 +75,15 @@ router
       ...normalizeReferenceImages(body.reference_images),
       ...(body.last_frame_image ? [{ value: body.last_frame_image, param: 'last_frame_image', hint: { type: 'image', role: 'last_frame' } }] : [])
     ];
+    const referenceVideos = body.reference_videos
+      ? body.reference_videos.map((value, i) => ({ value, param: `reference_videos[${i}]` }))
+      : (body.reference_video ? [{ value: body.reference_video, param: 'reference_video' }] : []);
     await submitGeneration(req, res, {
       type: 'video',
       sync: body.async === false,
       params: {
         model: body.model || null,
-        mode: body.mode || (referenceImages.length ? 'image_to_video' : body.reference_video ? 'video_to_video' : 'text_to_video'),
+        mode: body.mode || (referenceVideos.length ? 'video_to_video' : referenceImages.length ? 'image_to_video' : 'text_to_video'),
         aspect_ratio: body.aspect_ratio,
         duration: body.duration,
         style: body.style || null,
@@ -88,7 +93,7 @@ router
       references: {
         images: referenceImages.map((item) => item.value),
         imageParams: referenceImages.map((item) => item.param),
-        video: body.reference_video
+        videos: referenceVideos
       },
       onSucceeded: (job, response) => response.status(200).json(serializeJob(job))
     });

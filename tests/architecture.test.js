@@ -19,7 +19,7 @@ const errors = { ApiError, ErrorCodes, classifyUpstreamError: e => e instanceof 
 const config = {
   pool: { defaultConcurrency: { chat: 4, image: 2, video: 1 }, chatSlotWaitMs: 0 },
   server: { nodeId: 'test-node', shutdownGraceMs: 0 },
-  storage: { allowRemoteUrls: true, maxImageBytes: 20 * 1024 * 1024, maxVideoBytes: 100 * 1024 * 1024, remoteFetchTimeoutMs: 1000 },
+  storage: { allowRemoteUrls: true, maxImageBytes: 20 * 1024 * 1024, maxVideoBytes: 100 * 1024 * 1024, maxReferenceVideoBytes: 20 * 1024 * 1024, maxReferenceVideos: 3, maxInlineVideoBytes: 5 * 1024 * 1024, remoteFetchTimeoutMs: 1000 },
   jobs: { maxPendingGlobal: 2000, maxAttempts: 2, heartbeatStaleMs: 90000, image: { timeoutMs: 1000, queueTimeoutMs: 1000 }, video: { timeoutMs: 1000, queueTimeoutMs: 1000, maxDurationSec: 30, timeoutPerExtraSecondMs: 100 } },
   rateLimit: { defaultMaxConcurrentJobs: 20 },
   webhooks: { timeoutMs: 1000, maxAttempts: 5, allowPrivateTargets: true },
@@ -268,7 +268,7 @@ test('dispatcher forwards queued image URLs without loading or encoding their by
   const urls = ['https://cdn.example.com/one.png?sig=a', 'https://cdn.example.com/two.png?sig=b'];
   const refs = await d._loadReferences({ api_key_id: 'key', reference: { image_urls: urls } });
   assert.deepEqual(refs.images.map(ref => ({ ...ref })), urls.map(url => ({ url })));
-  assert.equal(refs.video, null);
+  assert.equal(refs.videos.length, 0);
   assert.equal(fileLookups, 0);
   assert.equal(mediaConversions, 0);
 });
@@ -379,7 +379,11 @@ for (const kind of ['image', 'video']) {
     ]) assert.equal(schema.safeParse({ prompt: 'x', ...invalid }).success, false);
     if (kind === 'video') {
       assert.equal(schema.safeParse({ prompt: 'x', mode: 'image_to_video' }).success, false);
-      assert.equal(schema.safeParse({ prompt: 'x', reference_images: references, reference_video: 'file_video' }).success, false);
+      // Reference images and videos can be combined; one video field at a time; at most MAX_REFERENCE_VIDEOS.
+      assert.equal(schema.safeParse({ prompt: 'x', reference_images: references, reference_video: 'file_video' }).success, true);
+      assert.equal(schema.safeParse({ prompt: 'x', reference_video: 'file_a', reference_videos: ['file_b'] }).success, false);
+      assert.equal(schema.safeParse({ prompt: 'x', reference_videos: ['file_a', 'file_b', 'file_c'] }).success, true);
+      assert.equal(schema.safeParse({ prompt: 'x', reference_videos: ['file_a', 'file_b', 'file_c', 'file_d'] }).success, false);
       assert.equal(schema.safeParse({ prompt: 'x', first_frame_image: 'https://cdn.example.com/frame.jpg', reference_images: Array.from({ length: 10 }, () => ({ image: 'https://cdn.example.com/image.jpg' })) }).success, false);
       const withFrame = schema.parse({ prompt: 'x', first_frame_image: 'https://cdn.example.com/frame.jpg', reference_images: references });
       await handler({ valid: { body: withFrame } }, {});

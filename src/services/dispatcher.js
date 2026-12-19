@@ -66,6 +66,13 @@ function jobTimeoutMs(job) {
   return cfg.timeoutMs + extraVideoSeconds(job) * (cfg.timeoutPerExtraSecondMs || 0);
 }
 
+/** Extra time to upload the reference videos into the sandbox (VIDEO_TIMEOUT_PER_REF_MB_MS per MB). */
+function referenceUploadMs(job, references) {
+  const perMb = config.jobs[job.type]?.timeoutPerReferenceMbMs || 0;
+  const bytes = (references?.videos || []).reduce((sum, v) => sum + (v?.buffer?.length || 0), 0);
+  return Math.ceil((bytes / (1024 * 1024)) * perMb);
+}
+
 /** Expected run time for the progress curve, scaled like the timeout. */
 function expectedDurationMs(job) {
   const base = EXPECTED_DURATION_MS[job.type];
@@ -422,12 +429,13 @@ class Dispatcher extends EventEmitter {
       }
 
       const isVideo = job.type === 'video';
-      const timeout = jobTimeoutMs(job);
+      // Reference videos are uploaded into the sandbox first; give the job time for that.
+      const timeout = jobTimeoutMs(job) + referenceUploadMs(job, references);
       const onProgress = (text) => this._onProgress(ctx, text);
       const call = isVideo
         ? ctx.lease.client.generateVideo(prompt, {
           ref_images: references.images,
-          ref_video: references.video,
+          ref_videos: references.videos,
           aspect_ratio: job.params?.aspect_ratio || undefined,
           duration: job.params?.duration || undefined,
           mode: job.params?.mode || undefined,
@@ -552,7 +560,7 @@ class Dispatcher extends EventEmitter {
   }
 
   async _loadReferences(job) {
-    const refs = { images: [], video: null };
+    const refs = { images: [], videos: [] };
     const imageUrls = job.reference?.image_urls || [];
     if (imageUrls.length) {
       refs.images = imageUrls.map((url) => ({ url }));
@@ -578,7 +586,10 @@ class Dispatcher extends EventEmitter {
         throw new ApiError(ErrorCodes.REFERENCE_INVALID, { message: `The reference file '${fileId}' is no longer available.`, param });
       }
     };
-    if (job.reference?.video_file_id) refs.video = await loadVideo(job.reference.video_file_id, 'reference_video');
+    const videoIds = job.reference?.video_file_ids?.length ? job.reference.video_file_ids : [job.reference?.video_file_id].filter(Boolean);
+    for (let i = 0; i < videoIds.length; i += 1) {
+      refs.videos.push(await loadVideo(videoIds[i], videoIds.length > 1 ? `reference_videos[${i}]` : 'reference_video'));
+    }
     return refs;
   }
 

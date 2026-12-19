@@ -204,6 +204,17 @@ function refImageUrl(ref) {
   return url;
 }
 
+// Files written with /fs/write land under the VM user's home: "refs/x.mp4" is
+// /home/hatch/refs/x.mp4 for the model (checked 2026-12-19 with ls inside a session).
+const SANDBOX_HOME = '/home/hatch';
+const VIDEO_EXT = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' };
+
+/** Tells the model where the uploaded reference videos are and how they map to "[Reference Video n]". */
+function refVideosNote(paths) {
+  const list = paths.map((path, i) => `[Reference Video ${i + 1}]: ${SANDBOX_HOME}/${path}`).join('\n');
+  return `Reference videos (already in your workspace): watch ${paths.length === 1 ? 'this video' : `all ${paths.length} videos`} before you start. Whenever the request mentions [Reference Video n], it means the n-th video below.\n${list}\n`;
+}
+
 /** Tells the model where to download the reference images and how they map to "[Reference Image n]". */
 function refImagesNote(refs) {
   const urls = refs.map(refImageUrl);
@@ -1920,23 +1931,67 @@ class MuseClient extends EventEmitter {
   }
 
   /**
-   * Specialized Video Generation with optional reference image (Image-to-Video) or video (Video-to-Video)
+   * Writes reference videos into the sandbox in /fs/write chunks, so they are not bound by
+   * the size of one socket message (inline base64 above ~5-7 MB drops the socket).
+   * @returns {Promise<{dir: string, paths: string[]}>} paths relative to SANDBOX_HOME
+   */
+  async uploadReferenceVideos(videos, { signal } = {}) {
+    const dir = `muse_refs/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const paths = [];
+    try {
+      for (let i = 0; i < videos.length; i += 1) {
+        signal?.throwIfAborted();
+        const v = videos[i];
+        const buffer = Buffer.isBuffer(v) ? v : (Buffer.isBuffer(v?.buffer) ? v.buffer : Buffer.from(String(v?.data_base64 || v || '').replace(/^data:[^,]*,/, ''), 'base64'));
+        const ext = VIDEO_EXT[v?.mime_type || v?.mime] || String(v?.filename || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+        const path = `${dir}/ref_video_${i + 1}.${ext}`;
+        await this.writeFile(path, buffer);
+        paths.push(path);
+      }
+    } catch (err) {
+      await this.deleteSandboxPath(dir).catch(() => {});
+      throw err;
+    }
+    return { dir, paths };
+  }
+
+  /** Removes a sandbox file or directory (recursive). */
+  async deleteSandboxPath(path) {
+    const res = await this.sendRequest('POST', '/fs/delete', { path: String(path).replace(/^\/+/, ''), recursive: true });
+    if (res.status !== 200) throw new Error(`Failed to delete ${path}: HTTP ${res.status}`);
+  }
+
+  /**
+   * Video generation: text, reference images (image-to-video, first/last frame) and/or
+   * reference videos. Reference videos are uploaded into the sandbox first and removed after.
    */
   async generateVideo(prompt, options = {}) {
+    const refVideos = [...(options.ref_videos || []), options.ref_video || options.refVideo].filter(Boolean);
+    if (!refVideos.length) return this._generateVideoTurn(prompt, options, []);
+    if (options.onProgress) options.onProgress('Uploading reference videos...');
+    const { dir, paths } = await this.uploadReferenceVideos(refVideos, { signal: options.signal });
+    try {
+      return await this._generateVideoTurn(prompt, options, paths);
+    } finally {
+      await this.deleteSandboxPath(dir).catch(() => {});
+    }
+  }
+
+  async _generateVideoTurn(prompt, options, refVideoPaths) {
     const onProgress = options.onProgress;
     const download = options.download !== false; // default true
     const refImages = collectRefImages(options);
-    const refVideo = options.ref_video || options.refVideo || null;
     const aspectRatio = options.aspect_ratio || options.aspectRatio || '16:9';
     const duration = parseInt(options.duration, 10) || 5;
 
     // The client's prompt goes in verbatim (no quotes around it: prompts often contain dialogue).
     const spec = `Aspect ratio: ${aspectRatio}, duration: ${duration}s.`;
     let formattedPrompt = `Create a high quality video for this request:\n${prompt}\n${spec}`;
-    if (refImages.length) {
+    if (refVideoPaths.length) {
+      const images = refImages.length ? `${refImagesNote(refImages)} Use the images as references for the characters, objects and setting, and keep their look consistent with the images.\n` : '';
+      formattedPrompt = `${refVideosNote(refVideoPaths)}${images}Using the reference videos as the request describes (by default, for their motion, camera work, style and content), create a new, smooth, high quality video for this request:\n${prompt}\n${spec}`;
+    } else if (refImages.length) {
       formattedPrompt = `${refImagesNote(refImages)} Use them as references for the characters, objects and setting, and keep their look consistent with the images. Create a smooth, high quality video for this request:\n${prompt}\n${spec}`;
-    } else if (refVideo) {
-      formattedPrompt = `Using the attached reference video, create a new video for this request:\n${prompt}\n${spec}`;
     }
     const instructions = referenceInstructions(options.reference_image_hints);
     if (instructions) formattedPrompt += ` Reference instructions: ${instructions}`;
@@ -1948,7 +2003,6 @@ class MuseClient extends EventEmitter {
       sessionId: null,
       new_session: true,
       ref_images: refImages,
-      ref_video: refVideo,
       timeout: options.timeout || 180000,
       waitForKind: 'video',
       signal: options.signal,

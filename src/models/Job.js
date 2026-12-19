@@ -35,7 +35,9 @@ const JobSchema = new mongoose.Schema(
       image_file_id: { type: String, default: null },
       // All reference images in order. image_file_id mirrors the first one for older readers.
       image_file_ids: { type: [String], default: [] },
-      video_file_id: { type: String, default: null }
+      video_file_id: { type: String, default: null },
+      // All reference videos in order ([Reference Video n]); video_file_id mirrors the first one.
+      video_file_ids: { type: [String], default: [] }
     },
     // Upstream accounts that already failed this job (skipped on retry).
     excluded_accounts: { type: [String], default: [] },

@@ -20,7 +20,8 @@ const { ApiError, ErrorCodes } = require('../errors');
 
 const DATA_URI_RE = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+)?(;[a-z0-9-]+=[^;,]+)*;base64,(.*)$/is;
 
-// Every video taken in here is a reference for a generation, so it gets the (lower) upstream cap.
+// Every video taken in here is a reference (generation or chat), so it gets the reference cap;
+// a chat attachment is checked again against maxInlineVideoBytes (assertMaxBytes).
 function maxBytesFor(kind) {
   if (kind !== 'video') return config.storage.maxImageBytes;
   return Math.min(config.storage.maxVideoBytes, config.storage.maxReferenceVideoBytes || config.storage.maxVideoBytes);
@@ -36,7 +37,7 @@ function humanSize(bytes) {
  * @param {Buffer} args.buffer
  * @param {'image'|'video'|null} args.expectedKind  null accepts either.
  */
-async function ingestBuffer({ buffer, expectedKind = null, apiKeyId, filename = null, param = 'file', purpose = 'reference' }) {
+async function ingestBuffer({ buffer, expectedKind = null, apiKeyId, filename = null, param = 'file', purpose = 'reference', maxBytes = null }) {
   if (!buffer || buffer.length === 0) {
     throw new ApiError(ErrorCodes.REFERENCE_INVALID, { message: 'The provided media is empty.', param });
   }
@@ -53,7 +54,7 @@ async function ingestBuffer({ buffer, expectedKind = null, apiKeyId, filename = 
       param
     });
   }
-  const limit = maxBytesFor(detected.kind);
+  const limit = maxBytes || maxBytesFor(detected.kind);
   if (buffer.length > limit) {
     throw new ApiError(ErrorCodes.PAYLOAD_TOO_LARGE, {
       message: `The ${detected.kind} is ${humanSize(buffer.length)}, which exceeds the ${humanSize(limit)} limit.`,
@@ -63,7 +64,7 @@ async function ingestBuffer({ buffer, expectedKind = null, apiKeyId, filename = 
   return storage.saveFile({ apiKeyId, purpose, kind: detected.kind, mimeType: detected.mime, buffer, filename });
 }
 
-async function fetchRemote(rawUrl, { expectedKind, param }) {
+async function fetchRemote(rawUrl, { expectedKind, param, maxBytes = null }) {
   if (!config.storage.allowRemoteUrls) {
     throw new ApiError(ErrorCodes.REFERENCE_INVALID, { message: 'Remote media URLs are disabled on this server. Upload the file via POST /v1/files instead.', param });
   }
@@ -80,7 +81,7 @@ async function fetchRemote(rawUrl, { expectedKind, param }) {
     throw new ApiError(ErrorCodes.REFERENCE_URL_FORBIDDEN, { param });
   }
 
-  const limit = expectedKind ? maxBytesFor(expectedKind) : Math.max(maxBytesFor('image'), maxBytesFor('video'));
+  const limit = maxBytes || (expectedKind ? maxBytesFor(expectedKind) : Math.max(maxBytesFor('image'), maxBytesFor('video')));
   try {
     const response = await axios.get(url.toString(), {
       responseType: 'arraybuffer',
@@ -121,7 +122,7 @@ async function fetchRemote(rawUrl, { expectedKind, param }) {
  * Resolves a reference string into a stored File document owned by the caller.
  * @returns {Promise<object>} Lean File document (with private `path`).
  */
-async function resolveReference(value, { expectedKind, apiKeyId, param }) {
+async function resolveReference(value, { expectedKind, apiKeyId, param, maxBytes = null }) {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new ApiError(ErrorCodes.REFERENCE_INVALID, { param });
   }
@@ -141,6 +142,7 @@ async function resolveReference(value, { expectedKind, apiKeyId, param }) {
     if (expectedKind && doc.kind !== expectedKind) {
       throw new ApiError(ErrorCodes.UNSUPPORTED_MEDIA_TYPE, { message: `File '${input}' is ${doc.kind === 'image' ? 'an image' : 'a video'}, but '${param}' requires ${expectedKind === 'image' ? 'an image' : 'a video'}.`, param });
     }
+    if (expectedKind) assertMaxBytes(doc, maxBytes || maxBytesFor(expectedKind), param);
     return doc;
   }
 
@@ -148,13 +150,13 @@ async function resolveReference(value, { expectedKind, apiKeyId, param }) {
     const match = input.match(DATA_URI_RE);
     if (!match) throw new ApiError(ErrorCodes.REFERENCE_INVALID, { message: `'${param}' is not a valid base64 data URI.`, param });
     const buffer = Buffer.from(match[3].replace(/\s/g, ''), 'base64');
-    const saved = await ingestBuffer({ buffer, expectedKind, apiKeyId, param });
+    const saved = await ingestBuffer({ buffer, expectedKind, apiKeyId, param, maxBytes });
     return storage.getFileOrThrow(saved._id, { apiKeyId });
   }
 
   if (/^https?:\/\//i.test(input)) {
-    const { buffer, filename } = await fetchRemote(input, { expectedKind, param });
-    const saved = await ingestBuffer({ buffer, expectedKind, apiKeyId, filename, param });
+    const { buffer, filename } = await fetchRemote(input, { expectedKind, param, maxBytes });
+    const saved = await ingestBuffer({ buffer, expectedKind, apiKeyId, filename, param, maxBytes });
     return storage.getFileOrThrow(saved._id, { apiKeyId });
   }
 
@@ -175,8 +177,19 @@ async function toUpstreamPayload(fileDoc) {
   return {
     mime_type: mimeType,
     data_base64: buffer.toString('base64'),
+    buffer,
     filename: fileDoc.filename || `${fileDoc._id}.${fileDoc.kind === 'video' ? 'mp4' : (mimeType === 'image/jpeg' ? 'jpg' : 'png')}`
   };
 }
 
-module.exports = { ingestBuffer, resolveReference, toUpstreamPayload, maxBytesFor };
+/** Rejects a stored file above `limit` (a file ID uploaded earlier under a larger cap). */
+function assertMaxBytes(doc, limit, param) {
+  if (doc?.bytes > limit) {
+    throw new ApiError(ErrorCodes.PAYLOAD_TOO_LARGE, {
+      message: `The ${doc.kind} is ${humanSize(doc.bytes)}, which exceeds the ${humanSize(limit)} limit.`,
+      param
+    });
+  }
+}
+
+module.exports = { ingestBuffer, resolveReference, toUpstreamPayload, maxBytesFor, assertMaxBytes };
