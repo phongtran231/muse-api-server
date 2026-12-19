@@ -207,12 +207,21 @@ function refImageUrl(ref) {
 // Files written with /fs/write land under the VM user's home: "refs/x.mp4" is
 // /home/hatch/refs/x.mp4 for the model (checked 2026-12-19 with ls inside a session).
 const SANDBOX_HOME = '/home/hatch';
-const VIDEO_EXT = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' };
+const MEDIA_EXT = {
+  'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm',
+  'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/mp4': 'm4a'
+};
 
 /** Tells the model where the uploaded reference videos are and how they map to "[Reference Video n]". */
 function refVideosNote(paths) {
   const list = paths.map((path, i) => `[Reference Video ${i + 1}]: ${SANDBOX_HOME}/${path}`).join('\n');
-  return `Reference videos (already in your workspace): watch ${paths.length === 1 ? 'this video' : `all ${paths.length} videos`} before you start. Whenever the request mentions [Reference Video n], it means the n-th video below.\n${list}\n`;
+  return `Reference videos (already in your workspace): watch ${paths.length === 1 ? 'this video' : `all ${paths.length} videos`} before you start and pass ${paths.length === 1 ? 'it' : 'them'} to the video tool in files. Whenever the request mentions [Reference Video n], it means the n-th video below.\n${list}\n`;
+}
+
+/** Tells the model where the uploaded reference audio clips are ("[Reference Audio n]"). */
+function refAudiosNote(paths) {
+  const list = paths.map((path, i) => `[Reference Audio ${i + 1}]: ${SANDBOX_HOME}/${path}`).join('\n');
+  return `Reference audio (already in your workspace): pass ${paths.length === 1 ? 'this audio clip' : `all ${paths.length} audio clips`} to the video tool in files, as a voice to keep or a song / line to reuse, as the request says. Whenever the request mentions [Reference Audio n], it means the n-th clip below.\n${list}\n`;
 }
 
 /** Tells the model where to download the reference images and how they map to "[Reference Image n]". */
@@ -1931,28 +1940,33 @@ class MuseClient extends EventEmitter {
   }
 
   /**
-   * Writes reference videos into the sandbox in /fs/write chunks, so they are not bound by
-   * the size of one socket message (inline base64 above ~5-7 MB drops the socket).
-   * @returns {Promise<{dir: string, paths: string[]}>} paths relative to SANDBOX_HOME
+   * Writes reference videos and audio into the sandbox in /fs/write chunks, so they are not
+   * bound by the size of one socket message (inline base64 above ~5-7 MB drops the socket).
+   * @returns {Promise<{dir: string, videoPaths: string[], audioPaths: string[]}>} paths relative to SANDBOX_HOME
    */
-  async uploadReferenceVideos(videos, { signal } = {}) {
+  async uploadReferenceMedia({ videos = [], audios = [] }, { signal } = {}) {
     const dir = `muse_refs/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    const paths = [];
-    try {
-      for (let i = 0; i < videos.length; i += 1) {
+    const write = async (items, name, fallbackExt) => {
+      const paths = [];
+      for (let i = 0; i < items.length; i += 1) {
         signal?.throwIfAborted();
-        const v = videos[i];
+        const v = items[i];
         const buffer = Buffer.isBuffer(v) ? v : (Buffer.isBuffer(v?.buffer) ? v.buffer : Buffer.from(String(v?.data_base64 || v || '').replace(/^data:[^,]*,/, ''), 'base64'));
-        const ext = VIDEO_EXT[v?.mime_type || v?.mime] || String(v?.filename || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
-        const path = `${dir}/ref_video_${i + 1}.${ext}`;
+        const ext = MEDIA_EXT[v?.mime_type || v?.mime] || String(v?.filename || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || fallbackExt;
+        const path = `${dir}/${name}_${i + 1}.${ext}`;
         await this.writeFile(path, buffer);
         paths.push(path);
       }
+      return paths;
+    };
+    try {
+      const videoPaths = await write(videos, 'ref_video', 'mp4');
+      const audioPaths = await write(audios, 'ref_audio', 'mp3');
+      return { dir, videoPaths, audioPaths };
     } catch (err) {
       await this.deleteSandboxPath(dir).catch(() => {});
       throw err;
     }
-    return { dir, paths };
   }
 
   /** Removes a sandbox file or directory (recursive). */
@@ -1967,17 +1981,18 @@ class MuseClient extends EventEmitter {
    */
   async generateVideo(prompt, options = {}) {
     const refVideos = [...(options.ref_videos || []), options.ref_video || options.refVideo].filter(Boolean);
-    if (!refVideos.length) return this._generateVideoTurn(prompt, options, []);
-    if (options.onProgress) options.onProgress('Uploading reference videos...');
-    const { dir, paths } = await this.uploadReferenceVideos(refVideos, { signal: options.signal });
+    const refAudios = (options.ref_audios || []).filter(Boolean);
+    if (!refVideos.length && !refAudios.length) return this._generateVideoTurn(prompt, options, [], []);
+    if (options.onProgress) options.onProgress('Uploading reference media...');
+    const { dir, videoPaths, audioPaths } = await this.uploadReferenceMedia({ videos: refVideos, audios: refAudios }, { signal: options.signal });
     try {
-      return await this._generateVideoTurn(prompt, options, paths);
+      return await this._generateVideoTurn(prompt, options, videoPaths, audioPaths);
     } finally {
       await this.deleteSandboxPath(dir).catch(() => {});
     }
   }
 
-  async _generateVideoTurn(prompt, options, refVideoPaths) {
+  async _generateVideoTurn(prompt, options, refVideoPaths, refAudioPaths = []) {
     const onProgress = options.onProgress;
     const download = options.download !== false; // default true
     const refImages = collectRefImages(options);
@@ -1993,6 +2008,7 @@ class MuseClient extends EventEmitter {
     } else if (refImages.length) {
       formattedPrompt = `${refImagesNote(refImages)} Use them as references for the characters, objects and setting, and keep their look consistent with the images. Create a smooth, high quality video for this request:\n${prompt}\n${spec}`;
     }
+    if (refAudioPaths.length) formattedPrompt = `${refAudiosNote(refAudioPaths)}${formattedPrompt}`;
     const instructions = referenceInstructions(options.reference_image_hints);
     if (instructions) formattedPrompt += ` Reference instructions: ${instructions}`;
     formattedPrompt += ` ${TOKEN_USE_NOTE}`;

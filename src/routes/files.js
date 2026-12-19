@@ -41,7 +41,7 @@ const jsonUploadSchema = z
 
 const listFilesQuery = listQuerySchema.extend({
   purpose: z.enum(['reference', 'output']).optional(),
-  kind: z.enum(['image', 'video']).optional()
+  kind: z.enum(['image', 'video', 'audio']).optional()
 });
 
 /**

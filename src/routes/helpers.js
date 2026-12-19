@@ -45,6 +45,9 @@ const referenceImageSchema = z.object({
   lock: z.boolean().optional()
 }).strict();
 const referenceImagesSchema = z.array(referenceImageSchema).min(1).max(MAX_REFS);
+/** Muse Video 2 takes up to 20 reference images (counting the first/last frame images). */
+const MAX_VIDEO_REFS = 20;
+const videoReferenceImagesSchema = z.array(referenceImageSchema).min(1).max(MAX_VIDEO_REFS);
 
 function normalizeReferenceImages(items = []) {
   return items.map(({ image, ...hint }, index) => ({
@@ -118,6 +121,8 @@ module.exports = {
   referenceImagesSchema,
   normalizeReferenceImages,
   MAX_REFS,
+  videoReferenceImagesSchema,
+  MAX_VIDEO_REFS,
   listQuerySchema,
   idParamSchema,
   paginate,

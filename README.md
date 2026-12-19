@@ -287,7 +287,7 @@ by Muse while a queued job is running. Remote video URLs must be enabled on the
 server and reachable without authentication.
 
 Reference videos: send one `reference_video`, or an ordered `reference_videos` array of up
-to `MAX_REFERENCE_VIDEOS` (default 3); the n-th is `[Reference Video n]` in the prompt.
+to `MAX_REFERENCE_VIDEOS` (default 5); the n-th is `[Reference Video n]` in the prompt.
 Each is capped by `MAX_REFERENCE_VIDEO_MB` (default 20); a larger one is rejected with
 `413 payload_too_large` when the job is created. They are written into the account's
 sandbox in 256 KB chunks before the turn (about 2-4 s per MB through the job proxy; the job
@@ -296,10 +296,19 @@ The JSON body is limited by `JSON_BODY_LIMIT` (default 40mb), so send large vide
 or file IDs rather than base64 data URIs.
 A video attached to a chat message still goes upstream inline, where upstream drops the
 socket above about 5-7 MB, so it is capped by `MAX_INLINE_VIDEO_MB` (default 5).
+Muse Video 2 expects each reference video to be at least 4 s and all of them at most 30 s.
+
+Reference audio: `reference_audios`, up to `MAX_REFERENCE_AUDIOS` (default 5) voice or music
+clips (MP3, WAV, OGG, FLAC, M4A; each up to `MAX_REFERENCE_AUDIO_MB`, default 30) as file
+IDs, URLs or data URIs. The n-th is `[Reference Audio n]` ("she says the line in
+[Reference Audio 1] in the same voice"). They are uploaded into the sandbox and removed
+like reference videos, and can be combined with any other reference, also text-to-video.
+
+`aspect_ratio` for video: `16:9` (default), `9:16`, `1:1`, `4:3`, `3:4`, `21:9`.
 
 Both image and video generation use `reference_images`, an ordered array of objects.
-At most 10 image entries are accepted, counting the optional video `first_frame_image`
-and `last_frame_image`. The first-frame image is attached first, then `reference_images`
+At most 10 image entries are accepted for image generation and 20 for video generation,
+counting the optional video `first_frame_image` and `last_frame_image`. The first-frame image is attached first, then `reference_images`
 in array order, then the last-frame image. The clip starts on the first frame and ends on
 the last frame; both are instructions to Muse (best effort), not pixel-exact keyframes.
 Use `[Reference Image n]` in the prompt to identify the n-th attached image.

@@ -13,7 +13,7 @@ const FileSchema = new mongoose.Schema(
     _id: { type: String, default: () => generateId('file') },
     api_key_id: { type: String, required: true, index: true },
     purpose: { type: String, enum: ['reference', 'output'], required: true },
-    kind: { type: String, enum: ['image', 'video'], required: true },
+    kind: { type: String, enum: ['image', 'video', 'audio'], required: true },
     mime_type: { type: String, required: true },
     bytes: { type: Number, required: true },
     filename: { type: String, default: null },

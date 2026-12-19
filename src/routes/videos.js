@@ -15,12 +15,13 @@ const { requireScope } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { methodNotAllowed } = require('../middleware/errorHandler');
 const { serializeJob } = require('../serializers');
-const { z, metadataSchema, referenceSchema, imageUrlSchema, referenceImagesSchema, normalizeReferenceImages, MAX_REFS } = require('./helpers');
+const { z, metadataSchema, referenceSchema, imageUrlSchema, videoReferenceImagesSchema, normalizeReferenceImages, MAX_VIDEO_REFS: MAX_REFS } = require('./helpers');
 const { submitGeneration } = require('./generation');
 
 const router = express.Router();
 
-const VIDEO_ASPECT_RATIOS = ['16:9', '9:16', '1:1'];
+// The aspect ratios Muse Video 2 makes (asked for in the prompt).
+const VIDEO_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
 const VIDEO_MODES = ['text_to_video', 'image_to_video', 'video_to_video'];
 
 const videoRequestSchema = z
@@ -36,10 +37,12 @@ const videoRequestSchema = z
     first_frame_image: imageUrlSchema.optional(),
     // Closing frame: attached after reference_images; the clip should end on it (best effort).
     last_frame_image: imageUrlSchema.optional(),
-    reference_images: referenceImagesSchema.optional(),
+    reference_images: videoReferenceImagesSchema.optional(),
     // One video, or several in reference_videos ([Reference Video n] in the prompt).
     reference_video: referenceSchema.optional(),
     reference_videos: z.array(referenceSchema).min(1).max(config.storage.maxReferenceVideos).optional(),
+    // Voice or music clips ([Reference Audio n] in the prompt): a voice to keep, a song or line to reuse.
+    reference_audios: z.array(referenceSchema).min(1).max(config.storage.maxReferenceAudios).optional(),
     async: z.boolean().default(true),
     webhook_url: z.string().max(2048).optional(),
     metadata: metadataSchema.optional()
@@ -62,7 +65,7 @@ const videoRequestSchema = z
     path: ['reference_video']
   })
   .refine((b) => b.mode !== 'text_to_video' || !(b.first_frame_image || b.last_frame_image || b.reference_images || b.reference_video || b.reference_videos), {
-    message: 'text_to_video cannot be combined with reference media',
+    message: 'text_to_video cannot be combined with reference images or videos',
     path: ['mode']
   });
 
@@ -78,6 +81,7 @@ router
     const referenceVideos = body.reference_videos
       ? body.reference_videos.map((value, i) => ({ value, param: `reference_videos[${i}]` }))
       : (body.reference_video ? [{ value: body.reference_video, param: 'reference_video' }] : []);
+    const referenceAudios = (body.reference_audios || []).map((value, i) => ({ value, param: `reference_audios[${i}]` }));
     await submitGeneration(req, res, {
       type: 'video',
       sync: body.async === false,
@@ -93,7 +97,8 @@ router
       references: {
         images: referenceImages.map((item) => item.value),
         imageParams: referenceImages.map((item) => item.param),
-        videos: referenceVideos
+        videos: referenceVideos,
+        audios: referenceAudios
       },
       onSucceeded: (job, response) => response.status(200).json(serializeJob(job))
     });

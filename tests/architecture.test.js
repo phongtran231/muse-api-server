@@ -19,7 +19,7 @@ const errors = { ApiError, ErrorCodes, classifyUpstreamError: e => e instanceof 
 const config = {
   pool: { defaultConcurrency: { chat: 4, image: 2, video: 1 }, chatSlotWaitMs: 0 },
   server: { nodeId: 'test-node', shutdownGraceMs: 0 },
-  storage: { allowRemoteUrls: true, maxImageBytes: 20 * 1024 * 1024, maxVideoBytes: 100 * 1024 * 1024, maxReferenceVideoBytes: 20 * 1024 * 1024, maxReferenceVideos: 3, maxInlineVideoBytes: 5 * 1024 * 1024, remoteFetchTimeoutMs: 1000 },
+  storage: { allowRemoteUrls: true, maxImageBytes: 20 * 1024 * 1024, maxVideoBytes: 100 * 1024 * 1024, maxReferenceVideoBytes: 20 * 1024 * 1024, maxReferenceVideos: 5, maxReferenceAudioBytes: 30 * 1024 * 1024, maxReferenceAudios: 5, maxInlineVideoBytes: 5 * 1024 * 1024, remoteFetchTimeoutMs: 1000 },
   jobs: { maxPendingGlobal: 2000, maxAttempts: 2, heartbeatStaleMs: 90000, image: { timeoutMs: 1000, queueTimeoutMs: 1000 }, video: { timeoutMs: 1000, queueTimeoutMs: 1000, maxDurationSec: 30, timeoutPerExtraSecondMs: 100 } },
   rateLimit: { defaultMaxConcurrentJobs: 20 },
   webhooks: { timeoutMs: 1000, maxAttempts: 5, allowPrivateTargets: true },
@@ -375,16 +375,22 @@ for (const kind of ['image', 'video']) {
       { reference_images: ['https://cdn.example.com/string.jpg'] },
       { reference_images: [{ image: 'https://cdn.example.com/image.jpg', type: 'unknown' }] },
       { reference_images: [{ image: 'https://cdn.example.com/image.jpg', weight: 1.1 }] },
-      { reference_images: Array.from({ length: 11 }, () => ({ image: 'https://cdn.example.com/image.jpg' })) }
+      // Image generation takes 10 reference images, video generation (Muse Video 2) 20.
+      { reference_images: Array.from({ length: kind === 'video' ? 21 : 11 }, () => ({ image: 'https://cdn.example.com/image.jpg' })) }
     ]) assert.equal(schema.safeParse({ prompt: 'x', ...invalid }).success, false);
     if (kind === 'video') {
       assert.equal(schema.safeParse({ prompt: 'x', mode: 'image_to_video' }).success, false);
       // Reference images and videos can be combined; one video field at a time; at most MAX_REFERENCE_VIDEOS.
       assert.equal(schema.safeParse({ prompt: 'x', reference_images: references, reference_video: 'file_video' }).success, true);
       assert.equal(schema.safeParse({ prompt: 'x', reference_video: 'file_a', reference_videos: ['file_b'] }).success, false);
-      assert.equal(schema.safeParse({ prompt: 'x', reference_videos: ['file_a', 'file_b', 'file_c'] }).success, true);
-      assert.equal(schema.safeParse({ prompt: 'x', reference_videos: ['file_a', 'file_b', 'file_c', 'file_d'] }).success, false);
-      assert.equal(schema.safeParse({ prompt: 'x', first_frame_image: 'https://cdn.example.com/frame.jpg', reference_images: Array.from({ length: 10 }, () => ({ image: 'https://cdn.example.com/image.jpg' })) }).success, false);
+      const five = ['file_a', 'file_b', 'file_c', 'file_d', 'file_e'];
+      assert.equal(schema.safeParse({ prompt: 'x', reference_videos: five }).success, true);
+      assert.equal(schema.safeParse({ prompt: 'x', reference_videos: [...five, 'file_f'] }).success, false);
+      // Reference audio (voice / music): up to 5, also with text_to_video.
+      assert.equal(schema.safeParse({ prompt: 'x', mode: 'text_to_video', reference_audios: five }).success, true);
+      assert.equal(schema.safeParse({ prompt: 'x', reference_audios: [...five, 'file_f'] }).success, false);
+      assert.equal(schema.safeParse({ prompt: 'x', aspect_ratio: '21:9' }).success, true);
+      assert.equal(schema.safeParse({ prompt: 'x', first_frame_image: 'https://cdn.example.com/frame.jpg', reference_images: Array.from({ length: 20 }, () => ({ image: 'https://cdn.example.com/image.jpg' })) }).success, false);
       const withFrame = schema.parse({ prompt: 'x', first_frame_image: 'https://cdn.example.com/frame.jpg', reference_images: references });
       await handler({ valid: { body: withFrame } }, {});
       assert.equal(submitted.references.images[0], 'https://cdn.example.com/frame.jpg');

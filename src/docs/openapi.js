@@ -64,7 +64,16 @@ ${config.storage.maxReferenceVideos} videos (not both). The n-th video is \`[Ref
 say "the character from [Reference Video 1] dancing like in [Reference Video 2]". Without such
 instructions Muse uses them for motion, camera work, style and content (best effort).
 Reference videos can be combined with \`reference_images\` and the frame images.
-A request body is limited to ${config.server.jsonBodyLimit}, so send large videos as HTTP(S) URLs or file IDs
+Muse Video 2 expects each reference video to be at least 4 seconds and all of them together at
+most 30 seconds.
+
+### Reference audio (\`reference_audios\`)
+Video generation accepts an ordered \`reference_audios\` array of up to ${config.storage.maxReferenceAudios} voice or music
+clips (MP3, WAV, OGG, FLAC or M4A, up to ${Math.round((config.storage.maxReferenceAudioBytes || 0) / 1048576)} MB each; file ID, HTTP(S) URL or data URI).
+The n-th clip is \`[Reference Audio n]\`, so a prompt can say "she says the line in [Reference Audio 1]
+in the same voice" or "music from [Reference Audio 1]". Audio can be combined with every other
+reference, including \`text_to_video\`. It is uploaded and removed like reference videos.
+A request body is limited to ${config.server.jsonBodyLimit}, so send large videos and audio as HTTP(S) URLs or file IDs
 (\`POST /v1/files\`) rather than base64 data URIs.
 
 ### Reference images (\`reference_images\`)
@@ -79,7 +88,7 @@ so a prompt can refer to a person in image 1 holding the product in image 2.
 Videos may also specify \`first_frame_image\` (attached before \`reference_images\`) and
 \`last_frame_image\` (attached after them); the clip starts on the first and ends on the last
 (best effort: they are instructions to Muse, not pixel-exact).
-At most 10 image entries total are accepted. Repeated image URLs are attached once,
+At most 10 image entries total are accepted for images and 20 for videos. Repeated image URLs are attached once,
 retaining all roles.
 
 Migration: \`refs\` and \`reference_image\` are no longer accepted by generation
@@ -543,15 +552,16 @@ function buildOpenApiSpec() {
             prompt: { type: 'string', minLength: 1, maxLength: 4000 },
             model: { type: 'string' },
             mode: { type: 'string', enum: ['text_to_video', 'image_to_video', 'video_to_video'] },
-            aspect_ratio: { type: 'string', enum: ['16:9', '9:16', '1:1'], default: '16:9' },
+            aspect_ratio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], default: '16:9' },
             duration: { type: 'integer', minimum: 3, maximum: 30, default: 5, description: 'Seconds of one continuous clip (Muse Video 2 makes up to 30s; the server cap is VIDEO_MAX_DURATION_SEC). Longer clips take longer: the job timeout grows by VIDEO_TIMEOUT_PER_EXTRA_SEC_MS per second beyond 10s.' },
             style: { type: 'string', maxLength: 500 },
             negative_prompt: { type: 'string', maxLength: 1000 },
             first_frame_image: ref('ImageURL'),
             last_frame_image: { allOf: [ref('ImageURL')], description: 'Closing frame: the clip should end on this image (best effort). Attached after reference_images.' },
-            reference_images: { type: 'array', items: ref('ReferenceImage'), minItems: 1, maxItems: 10, description: 'Ordered reference images after first_frame_image and before last_frame_image; at most 10 image entries total.' },
+            reference_images: { type: 'array', items: ref('ReferenceImage'), minItems: 1, maxItems: 20, description: 'Ordered reference images after first_frame_image and before last_frame_image; at most 20 image entries total.' },
             reference_video: ref('Reference'),
             reference_videos: { type: 'array', items: ref('Reference'), minItems: 1, maxItems: config.storage.maxReferenceVideos, description: 'Ordered reference videos ([Reference Video n]); instead of reference_video. Can be combined with reference images.' },
+            reference_audios: { type: 'array', items: ref('Reference'), minItems: 1, maxItems: config.storage.maxReferenceAudios, description: 'Ordered voice or music clips ([Reference Audio n]): MP3, WAV, OGG, FLAC or M4A.' },
             async: { type: 'boolean', default: true },
             webhook_url: { type: 'string', format: 'uri' },
             metadata: ref('Metadata')

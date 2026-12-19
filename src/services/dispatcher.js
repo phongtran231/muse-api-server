@@ -66,10 +66,10 @@ function jobTimeoutMs(job) {
   return cfg.timeoutMs + extraVideoSeconds(job) * (cfg.timeoutPerExtraSecondMs || 0);
 }
 
-/** Extra time to upload the reference videos into the sandbox (VIDEO_TIMEOUT_PER_REF_MB_MS per MB). */
+/** Extra time to upload the reference videos and audio into the sandbox (VIDEO_TIMEOUT_PER_REF_MB_MS per MB). */
 function referenceUploadMs(job, references) {
   const perMb = config.jobs[job.type]?.timeoutPerReferenceMbMs || 0;
-  const bytes = (references?.videos || []).reduce((sum, v) => sum + (v?.buffer?.length || 0), 0);
+  const bytes = [...(references?.videos || []), ...(references?.audios || [])].reduce((sum, v) => sum + (v?.buffer?.length || 0), 0);
   return Math.ceil((bytes / (1024 * 1024)) * perMb);
 }
 
@@ -436,6 +436,7 @@ class Dispatcher extends EventEmitter {
         ? ctx.lease.client.generateVideo(prompt, {
           ref_images: references.images,
           ref_videos: references.videos,
+          ref_audios: references.audios,
           aspect_ratio: job.params?.aspect_ratio || undefined,
           duration: job.params?.duration || undefined,
           mode: job.params?.mode || undefined,
@@ -560,7 +561,7 @@ class Dispatcher extends EventEmitter {
   }
 
   async _loadReferences(job) {
-    const refs = { images: [], videos: [] };
+    const refs = { images: [], videos: [], audios: [] };
     const imageUrls = job.reference?.image_urls || [];
     if (imageUrls.length) {
       refs.images = imageUrls.map((url) => ({ url }));
@@ -578,7 +579,7 @@ class Dispatcher extends EventEmitter {
         }
       }
     }
-    const loadVideo = async (fileId, param) => {
+    const loadMedia = async (fileId, param) => {
       try {
         const doc = await storage.getFileOrThrow(fileId, { apiKeyId: job.api_key_id, param });
         return await media.toUpstreamPayload(doc);
@@ -588,8 +589,10 @@ class Dispatcher extends EventEmitter {
     };
     const videoIds = job.reference?.video_file_ids?.length ? job.reference.video_file_ids : [job.reference?.video_file_id].filter(Boolean);
     for (let i = 0; i < videoIds.length; i += 1) {
-      refs.videos.push(await loadVideo(videoIds[i], videoIds.length > 1 ? `reference_videos[${i}]` : 'reference_video'));
+      refs.videos.push(await loadMedia(videoIds[i], videoIds.length > 1 ? `reference_videos[${i}]` : 'reference_video'));
     }
+    const audioIds = job.reference?.audio_file_ids || [];
+    for (let i = 0; i < audioIds.length; i += 1) refs.audios.push(await loadMedia(audioIds[i], `reference_audios[${i}]`));
     return refs;
   }
 

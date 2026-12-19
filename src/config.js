@@ -194,11 +194,15 @@ const config = Object.freeze({
     maxImageBytes: int('MAX_IMAGE_MB', 20, { min: 1, max: 200 }) * 1024 * 1024,
     maxVideoBytes: int('MAX_VIDEO_MB', 100, { min: 1, max: 2000 }) * 1024 * 1024,
     // Reference videos of a video generation are written into the account's sandbox in 256 KB
-    // /fs/write chunks (client.uploadReferenceVideos), so they are not bound by the socket message
+    // /fs/write chunks (client.uploadReferenceMedia), so they are not bound by the socket message
     // size. Upload runs through the job proxy: 13 MB took 23-48s (2026-12-19); the job timeout grows
     // by VIDEO_TIMEOUT_PER_REF_MB_MS per MB.
     maxReferenceVideoBytes: int('MAX_REFERENCE_VIDEO_MB', 20, { min: 1, max: 2000 }) * 1024 * 1024,
-    maxReferenceVideos: int('MAX_REFERENCE_VIDEOS', 3, { min: 1, max: 10 }),
+    // Muse Video 2 takes up to 5 reference videos (each >= 4s, 30s in total) and 5 audio clips.
+    maxReferenceVideos: int('MAX_REFERENCE_VIDEOS', 5, { min: 1, max: 10 }),
+    // Reference audio (voice or music) goes into the sandbox like reference videos.
+    maxReferenceAudioBytes: int('MAX_REFERENCE_AUDIO_MB', 30, { min: 1, max: 500 }) * 1024 * 1024,
+    maxReferenceAudios: int('MAX_REFERENCE_AUDIOS', 5, { min: 1, max: 10 }),
     // A video attached to a chat message still goes upstream inline (base64 in one socket message).
     // Upstream drops the socket (write EPIPE) between 5 MB and 7 MB; 5 MB is the largest seen to work.
     maxInlineVideoBytes: int('MAX_INLINE_VIDEO_MB', 5, { min: 1, max: 2000 }) * 1024 * 1024,

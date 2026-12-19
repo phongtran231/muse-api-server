@@ -14,7 +14,7 @@
 const axios = require('axios');
 const config = require('../config');
 const storage = require('./storage');
-const { detectMediaType } = require('../utils/mime');
+const { detectMediaType, EXTENSION_BY_MIME } = require('../utils/mime');
 const { safeHttpAgent, safeHttpsAgent, isLiteralPrivateHost, isDisallowedError } = require('../utils/net');
 const { ApiError, ErrorCodes } = require('../errors');
 
@@ -23,8 +23,13 @@ const DATA_URI_RE = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+)?(;[a-z0-9-]+=[^;,]+)*;ba
 // Every video taken in here is a reference (generation or chat), so it gets the reference cap;
 // a chat attachment is checked again against maxInlineVideoBytes (assertMaxBytes).
 function maxBytesFor(kind) {
+  if (kind === 'audio') return config.storage.maxReferenceAudioBytes || 30 * 1024 * 1024;
   if (kind !== 'video') return config.storage.maxImageBytes;
   return Math.min(config.storage.maxVideoBytes, config.storage.maxReferenceVideoBytes || config.storage.maxVideoBytes);
+}
+
+function aKind(kind) {
+  return kind === 'image' ? 'an image' : kind === 'audio' ? 'an audio file' : 'a video';
 }
 
 function humanSize(bytes) {
@@ -44,13 +49,13 @@ async function ingestBuffer({ buffer, expectedKind = null, apiKeyId, filename = 
   const detected = detectMediaType(buffer);
   if (!detected) {
     throw new ApiError(ErrorCodes.UNSUPPORTED_MEDIA_TYPE, {
-      message: 'Unsupported media format. Supported images: JPEG, PNG, WEBP, GIF. Supported videos: MP4, MOV, WEBM.',
+      message: 'Unsupported media format. Supported images: JPEG, PNG, WEBP, GIF. Supported videos: MP4, MOV, WEBM. Supported audio: MP3, WAV, OGG, FLAC, M4A.',
       param
     });
   }
   if (expectedKind && detected.kind !== expectedKind) {
     throw new ApiError(ErrorCodes.UNSUPPORTED_MEDIA_TYPE, {
-      message: `Expected ${expectedKind === 'image' ? 'an image' : 'a video'} for '${param}', but received ${detected.kind === 'image' ? 'an image' : 'a video'} (${detected.mime}).`,
+      message: `Expected ${aKind(expectedKind)} for '${param}', but received ${aKind(detected.kind)} (${detected.mime}).`,
       param
     });
   }
@@ -81,7 +86,7 @@ async function fetchRemote(rawUrl, { expectedKind, param, maxBytes = null }) {
     throw new ApiError(ErrorCodes.REFERENCE_URL_FORBIDDEN, { param });
   }
 
-  const limit = maxBytes || (expectedKind ? maxBytesFor(expectedKind) : Math.max(maxBytesFor('image'), maxBytesFor('video')));
+  const limit = maxBytes || (expectedKind ? maxBytesFor(expectedKind) : Math.max(maxBytesFor('image'), maxBytesFor('video'), maxBytesFor('audio')));
   try {
     const response = await axios.get(url.toString(), {
       responseType: 'arraybuffer',
@@ -100,7 +105,7 @@ async function fetchRemote(rawUrl, { expectedKind, param, maxBytes = null }) {
       httpAgent: safeHttpAgent,
       httpsAgent: safeHttpsAgent,
       proxy: false,
-      headers: { 'User-Agent': 'MuseAPI-MediaFetcher/1.0', Accept: 'image/*,video/*;q=0.9,*/*;q=0.1' },
+      headers: { 'User-Agent': 'MuseAPI-MediaFetcher/1.0', Accept: 'image/*,video/*,audio/*;q=0.9,*/*;q=0.1' },
       validateStatus: (s) => s >= 200 && s < 300
     });
     const filename = decodeURIComponent(url.pathname.split('/').pop() || '') || null;
@@ -140,7 +145,7 @@ async function resolveReference(value, { expectedKind, apiKeyId, param, maxBytes
   if (/^file_[A-Za-z0-9_-]+$/.test(input)) {
     const doc = await storage.getFileOrThrow(input, { apiKeyId, param });
     if (expectedKind && doc.kind !== expectedKind) {
-      throw new ApiError(ErrorCodes.UNSUPPORTED_MEDIA_TYPE, { message: `File '${input}' is ${doc.kind === 'image' ? 'an image' : 'a video'}, but '${param}' requires ${expectedKind === 'image' ? 'an image' : 'a video'}.`, param });
+      throw new ApiError(ErrorCodes.UNSUPPORTED_MEDIA_TYPE, { message: `File '${input}' is ${aKind(doc.kind)}, but '${param}' requires ${aKind(expectedKind)}.`, param });
     }
     if (expectedKind) assertMaxBytes(doc, maxBytes || maxBytesFor(expectedKind), param);
     return doc;
@@ -178,7 +183,7 @@ async function toUpstreamPayload(fileDoc) {
     mime_type: mimeType,
     data_base64: buffer.toString('base64'),
     buffer,
-    filename: fileDoc.filename || `${fileDoc._id}.${fileDoc.kind === 'video' ? 'mp4' : (mimeType === 'image/jpeg' ? 'jpg' : 'png')}`
+    filename: fileDoc.filename || `${fileDoc._id}.${EXTENSION_BY_MIME[mimeType] || (fileDoc.kind === 'video' ? 'mp4' : fileDoc.kind === 'audio' ? 'mp3' : 'png')}`
   };
 }
 
